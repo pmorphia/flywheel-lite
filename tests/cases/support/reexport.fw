@@ -1,4 +1,4 @@
 public import vecmath.*
-function origin() returns Vec2
-    return Vec2(0, 0)
+function origin() returns Quat
+    return Quat()
 end
