@@ -74,7 +74,7 @@ static void usage(FILE *f) {
           "  -o, --output FILE    output file (export)\n"
           "  -O0..-O3, -g, --hot  accepted for compatibility (no effect)\n"
           "\n"
-          "-b/--build, -d/--desktop, -s/--serve, -f/--format, --doc, --lsp, --web, --race, --coverage,\n"
+          "-b/--build, -d/--desktop, -s/--serve, -f/--format, --doc, --lsp, -w/--web, --race, --coverage,\n"
           "and --emit-ir need the Flywheel compiler.\n",
           f);
 }
@@ -705,6 +705,7 @@ static bool parse_short(Cli *cli, int argc, char **argv, int *i) {
         case 'h': cli->help = true; break;
         case 'E': cli->last_error = true; break;
         case 'g': break;
+        case 'w': cli->compiler_option = "-w"; break;
         case 'O':
             if (p[1] < '0' || p[1] > '3')
                 return cli_fail("-O expects a level 0..3 (-O2)%s", "");
