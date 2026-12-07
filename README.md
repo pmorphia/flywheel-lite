@@ -81,8 +81,8 @@ first, in that order. Program arguments that start with `-` go after `--`. The o
 
 SOURCE is a `.fw`/`.fly` path, a directory (which runs its `source.fw`), or `-` for standard
 input. `-O0`..`-O3`, `-g`, and `--hot` are accepted without effect. `--build`, `--desktop`, `--serve`,
-`--format`, `--doc`, `--lsp`, `--coverage`, `--race`, and `--emit-ir` need the Flywheel compiler and
-say so.
+`--format`, `--doc`, `--lsp`, `--web` (WebAssembly for the browser, Flywheel 2.33), `--coverage`,
+`--race`, and `--emit-ir` need the Flywheel compiler and say so.
 
 Errors use the compiler's formats, with exit status 1: `file:line:col: error: ...` for compile
 errors, and `Flywheel runtime error: Type: message` followed by a traceback for uncaught errors.

@@ -74,8 +74,8 @@ static void usage(FILE *f) {
           "  -o, --output FILE    output file (export)\n"
           "  -O0..-O3, -g, --hot  accepted for compatibility (no effect)\n"
           "\n"
-          "-b/--build, -d/--desktop, -s/--serve, -f/--format, --doc, --lsp, --race, --coverage, and\n"
-          "--emit-ir need the Flywheel compiler.\n",
+          "-b/--build, -d/--desktop, -s/--serve, -f/--format, --doc, --lsp, --web, --race, --coverage,\n"
+          "and --emit-ir need the Flywheel compiler.\n",
           f);
 }
 
@@ -682,7 +682,7 @@ static bool parse_long(Cli *cli, int argc, char **argv, int *i) {
             *flags[k].flag = true;
             return true;
         }
-    if (strcmp(key, "race") && strcmp(key, "coverage"))
+    if (strcmp(key, "race") && strcmp(key, "coverage") && strcmp(key, "web"))
         return cli_fail("unknown option %s", arg);
     cli->compiler_option = arg;
     return true;
