@@ -961,11 +961,28 @@ static void compile_children(Compiler *C, Node *e, int from) {
     for (int i = from; i < e->args.count; i++)
         compile_expr(C, e->args.items[i]);
 }
+/* `<html.h1>` after `import html` (or `<h.p>` after `import html as h`, `<svg.circle>`): the
+ * tag without its prefix, or NULL when `tag` is not qualified by a tag-set module. */
+static const char *qualified_tag(Compiler *C, const char *tag) {
+    const char *dot = strchr(tag, '.');
+    if (!dot || dot == tag || (size_t)(dot - tag) >= 64)
+        return NULL;
+    char alias[64];
+    memcpy(alias, tag, (size_t)(dot - tag));
+    alias[dot - tag] = 0;
+    ObjModule *m = find_alias(C, alias);
+    return m && m->native && !strcmp(m->name->chars, "html") ? dot + 1 : NULL;
+}
 static void compile_element(Compiler *C, Node *e) {
     const char *tag = e->text;
     int nchildren = e->args.count - e->nnames;
     Resolved comp;
     bool is_void = false;
+    const char *bare = tag[0] ? qualified_tag(C, tag) : NULL;
+    if (bare) {
+        tag = bare;
+        goto plain;
+    }
     if (tag[0] && find_component(C, tag, &comp, &is_void)) {
         if (is_void && nchildren > 0)
             cfail(C, e->line, "void component <%s> cannot have children", tag);
@@ -990,7 +1007,8 @@ static void compile_element(Compiler *C, Node *e) {
         return;
     }
     if (tag[0] && !known_tag(C, tag))
-        cfail(C, e->line, "unknown tag <%s>; import html.* (or svg.*) or declare a component", tag);
+        cfail(C, e->line, "unknown tag <%s>; import html.* (or svg.*), write <html.%s> after import html, or declare a component", tag, tag);
+plain:;
     ObjList *names = new_list(C->vm, OBJ_ARRAY, e->nnames);
     for (int i = 0; i < e->nnames; i++) {
         list_push(C->vm, names, val_obj(str_intern_c(C->vm, e->names[i])));
@@ -2672,6 +2690,31 @@ static void process_imports(Compiler *C) {
             }
         }
     }
+    /* The capitalized names library types had before Flywheel 2.35 (`Mat4` after
+       `import vecmath.*`), unless the module uses the name itself. */
+    for (int k = 0, n = C->nwilds; k < n; k++) {
+        static const char *legacy[][2] = {{"bigint", "BigInt"}, {"generator", "Generator"}, {"decimal", "Decimal"},
+                                          {"rounding", "Rounding"}, {"url", "Url"}, {"level", "Level"},
+                                          {"spec", "Spec"}, {"usage", "Usage"}, {"parsed", "Parsed"},
+                                          {"parser", "Parser"}, {"node", "Node"}, {"mat4", "Mat4"},
+                                          {"quat", "Quat"}};
+        ObjModule *from = C->wilds[k].from;
+        if (!from || !from->path || !strstr(from->path->chars, "<library "))
+            continue;
+        for (size_t i = 0; i < sizeof legacy / sizeof legacy[0]; i++) {
+            if (strcmp(C->wilds[k].name, legacy[i][0]) != 0)
+                continue;
+            bool taken = find_alias(C, legacy[i][1]) != NULL ||
+                         module_find(C->module, str_intern_c(C->vm, legacy[i][1])) >= 0;
+            for (int j = 0; j < C->nwilds && !taken; j++)
+                taken = !strcmp(C->wilds[j].name, legacy[i][1]);
+            if (!taken) {
+                Wild w = C->wilds[k];
+                w.name = legacy[i][1];
+                add_wild(C, w);
+            }
+        }
+    }
     /* The built-in vector2/3/4 and slice types: the prelude's public names, wherever the module
        has no declaration, import, or wildcard name of its own by that name. */
     if (p->uses_prelude && !(C->path && strstr(C->path, "<library _prelude>"))) {
@@ -2733,6 +2776,22 @@ static void declare_reexports(Compiler *C) {
             C->module->origin_slot[own] = slot;
             C->module->is_component_slot[own] = m->is_component_slot[s];
         }
+    }
+    /* The capitalized names of re-exported library types (Aperture's `ap.Mat4`). */
+    static const char *legacy[][2] = {{"bigint", "BigInt"}, {"generator", "Generator"}, {"decimal", "Decimal"},
+                                      {"rounding", "Rounding"}, {"url", "Url"}, {"level", "Level"},
+                                      {"spec", "Spec"}, {"usage", "Usage"}, {"parsed", "Parsed"},
+                                      {"parser", "Parser"}, {"node", "Node"}, {"mat4", "Mat4"},
+                                      {"quat", "Quat"}};
+    for (size_t i = 0; i < sizeof legacy / sizeof legacy[0]; i++) {
+        int own = module_find(C->module, str_intern_c(C->vm, legacy[i][0]));
+        ObjString *old_name = str_intern_c(C->vm, legacy[i][1]);
+        if (own < 0 || own >= C->module->private_cap || !C->module->origin_module[own] ||
+            module_find(C->module, old_name) >= 0)
+            continue;
+        ObjModule *home = C->module->origin_module[own];
+        if (home->path && strstr(home->path->chars, "<library "))
+            table_set(C->vm, &C->module->names, old_name, val_int(own));
     }
 }
 
@@ -2971,6 +3030,21 @@ ObjFunction *compile_module(VM *vm, ObjModule *module, const char *source, size_
         int s = module_find(module, str_intern_c(vm, prog.privates[i]));
         if (s >= 0)
             module->is_private[s] = true;
+    }
+    /* Library types are lowercase (random.generator, vecmath.mat4); the capitalized names of
+     * Flywheel before 2.35 name the same declarations. */
+    if (C->path && strstr(C->path, "<library ")) {
+        static const char *legacy[][2] = {{"bigint", "BigInt"}, {"generator", "Generator"}, {"decimal", "Decimal"},
+                                          {"rounding", "Rounding"}, {"url", "Url"}, {"level", "Level"},
+                                          {"spec", "Spec"}, {"usage", "Usage"}, {"parsed", "Parsed"},
+                                          {"parser", "Parser"}, {"node", "Node"}, {"mat4", "Mat4"},
+                                          {"quat", "Quat"}};
+        for (size_t i = 0; i < sizeof legacy / sizeof legacy[0]; i++) {
+            int slot = module_find(module, str_intern_c(vm, legacy[i][0]));
+            ObjString *old_name = str_intern_c(vm, legacy[i][1]);
+            if (slot >= 0 && module_find(module, old_name) < 0)
+                table_set(vm, &module->names, old_name, val_int(slot));
+        }
     }
     C->nglobal_types = module->values.count;
     C->global_types = xmalloc(sizeof(Value) * (size_t)(C->nglobal_types + 1));

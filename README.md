@@ -5,8 +5,8 @@ not a new language: it reads the same source as the Flywheel compiler and aims t
 output. Where the compiler builds a native executable through LLVM, Flywheel Lite compiles a file to
 bytecode in memory and runs it straight away.
 
-Flywheel Lite is currently in its **beta** phase: version **2.19 (beta-19)**, following Flywheel
-2.33 (`flywheel-lite --version`).
+Flywheel Lite is currently in its **beta** phase: version **2.20 (beta-20)**, following Flywheel
+2.35 (`flywheel-lite --version`).
 
 Why it exists:
 
@@ -48,7 +48,7 @@ Elsewhere, point at the Flywheel checkout with `make FLYWHEEL_DIR=/path/to/flywh
 through to `make test`), `cmake -DFLYWHEEL_DIR=/path/to/flywheel`, or the `FLYWHEEL_DIR`
 environment variable for `tests/run_tests.py`.
 
-The library modules written in Flywheel (`csv`, `url`, `log`, `args`, `bigint`, `decimal`, `random`, `metric`, `imperial`, `cogwheel`, `vecmath`, `_time`, the time units behind `import time`, and `_prelude`, the built-in vector and slice types) are
+The library modules written in Flywheel (`csv`, `url`, `log`, `args`, `cli`, `ansi`, `bench`, `xml`, `markdown`, `bigint`, `decimal`, `random`, `metric`, `imperial`, `cogwheel`, `vecmath`, `_time`, the time units behind `import time`, and `_prelude`, the built-in vector and slice types) are
 embedded into the executable from `$FLYWHEEL_DIR/stdlib/fw` at build time by a small helper (`tools/embed.c`),
 so the installed binary is self-contained. `make debug` builds with AddressSanitizer and UBSan.
 
@@ -139,8 +139,11 @@ Native modules: `math`, `fs`, `os` (including `run`, `process`, `pipeline` with 
 and timeouts, and background processes with `start`, `alive`, `wait`, and `kill`), `time`, `io`, `json` (parse, encode, typed `decode`, `Class.from_json`,
 `<json>` literals), `testing`, `collections`, `encoding`, `uuid`, `toml`, `gc`, `hot` (`hot.reload()` and
 `hot.enabled()` are always `false`: hot reload is the compiler's `--hot`), and `html`/`svg`
-(rendering, `html.parse`, CSS selector queries, mutation, parent and sibling links).
-`deep_copy(value)` copies a whole object graph as in the compiler, and `random.Generator(seed)`
+(rendering, `html.parse`, CSS selector queries, mutation, parent and sibling links; `<html.h1>` after a
+plain `import html`), and `ffi` (calling functions of shared libraries at run time, as in the compiler;
+no C compiler needed). `encoding` has the byte helpers `byte_length`, `byte_at`, `byte_slice`, `byte`,
+and `xor`. The library modules `cli`, `ansi`, `bench`, `xml`, and `markdown` are embedded with the others.
+`deep_copy(value)` copies a whole object graph as in the compiler, and `random.generator(seed)`
 produces the same numbers as the compiler's for the same seed.
 The built-in names (`__file__`, `__dir__`, `__line__`, `__args__`, `__version__`, `__flywheel__`,
 `__impl__`, `__os__`, `__arch__`) work as in the compiler; here `__impl__` is `"lite"`, `__version__`
@@ -148,7 +151,7 @@ is Flywheel Lite's own version, and `__flywheel__` the Flywheel version it follo
 
 Not available in Flywheel Lite (importing one reports it clearly; use the Flywheel compiler for these):
 `web`, `net`, `thread`, `sqlite`, `regex`, `desktop`, `crypto`, `compress`, `yaml`,
-`flywheel`, native `import rust/zig`, and URL imports. On Windows, `os.run`/`os.process`
+`flywheel`, `websocket` (it needs `net` and `thread`), native `import rust/zig`, and URL imports. On Windows, `os.run`/`os.process`
 capture standard output only and ignore timeouts, and `os.start` and native imports are unavailable.
 
 ## Native C and C++ imports

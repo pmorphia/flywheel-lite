@@ -2329,7 +2329,8 @@ static Node *lambda(Parser *P) {
 
 static void parse_params(Parser *P, FuncDecl *f, bool parens) {
     int cap = 0;
-    if (parens ? accept(P, ")") : (peek(P, 0)->kind == T_NL || peek(P, 0)->kind == T_EOF))
+    if (parens ? accept(P, ")")
+               : (peek(P, 0)->kind == T_NL || peek(P, 0)->kind == T_EOF || ptext(P, 0, "returns")))
         return;
     do {
         GROWV(P->arena, f->params, f->nparams, cap, Param);
@@ -2397,24 +2398,8 @@ static FuncDecl *parse_function(Parser *P, const char *owner, bool signature_onl
     if (owner && !strcmp(f->name, "init"))
         pfail_at(P, f->line, t->col, "constructors are declared with constructor(...) ... end, not function init%s", "");
     skip_type_params(P);
-    int cap = 0;
-    if (accept(P, "(")) {
-        if (!accept(P, ")")) {
-            do {
-                GROWV(P->arena, f->params, f->nparams, cap, Param);
-                Param *p = &f->params[f->nparams++];
-                memset(p, 0, sizeof *p);
-                p->line = peek(P, 0)->line;
-                p->type = parse_type(P);
-                p->name = tstr(P, identifier(P));
-                if (accept(P, "="))
-                    p->value = expression(P, 0);
-            } while (accept(P, ","));
-            expect(P, ")");
-        }
-    } else if (!ptext(P, 0, "returns") && peek(P, 0)->kind != T_NL && peek(P, 0)->kind != T_EOF) {
-        pfail(P, "function declarations with parameters require parentheses%s", "");
-    }
+    /* `function f(int x, int y)` or, like constructors, `function f int x, int y`. */
+    parse_params(P, f, accept(P, "("));
     if (!strcmp(f->name, "operator-") && f->nparams == 0)
         f->name = "operator-()";
     if (!strncmp(f->name, "operator", 8) && strcmp(f->name, "operator-()") != 0) {

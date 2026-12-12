@@ -2345,7 +2345,68 @@ ENC(e_form_decode, if (!url_dec(&b, s, n, true)) {
     buf_free(&b);
     return vm_throw(vm, "ValueError", "invalid percent-encoding");
 })
+/* Byte-level helpers for binary protocols (strings carry bytes; length counts characters). */
+NATIVE(e_xor) {
+    (void)argc;
+    STR(0, "encoding.xor");
+    STR(1, "encoding.xor");
+    ObjString *d = AS_STRING(args[0]), *k = AS_STRING(args[1]);
+    if (k->len == 0)
+        return vm_throw(vm, "ValueError", "encoding.xor needs a non-empty key");
+    char *buffer = xmalloc((size_t)d->len + 1);
+    for (int i = 0; i < d->len; i++)
+        buffer[i] = (char)(d->chars[i] ^ k->chars[i % k->len]);
+    *out = sv(vm, buffer, (size_t)d->len);
+    free(buffer);
+    return true;
+}
+NATIVE(e_byte_length) {
+    (void)argc;
+    STR(0, "encoding.byte_length");
+    *out = val_int(AS_STRING(args[0])->len);
+    return true;
+}
+NATIVE(e_byte_at) {
+    (void)argc;
+    STR(0, "encoding.byte_at");
+    if (!IS_INT(args[1]))
+        return vm_throw(vm, "TypeError", "encoding.byte_at expects an int index");
+    ObjString *t = AS_STRING(args[0]);
+    int64_t i = args[1].as.i < 0 ? args[1].as.i + t->len : args[1].as.i;
+    if (i < 0 || i >= t->len)
+        return vm_throw(vm, "IndexError", "byte index %lld out of range", (long long)args[1].as.i);
+    *out = val_int((unsigned char)t->chars[i]);
+    return true;
+}
+NATIVE(e_byte_slice) {
+    STR(0, "encoding.byte_slice");
+    ObjString *t = AS_STRING(args[0]);
+    int64_t size = t->len;
+    int64_t bounds[2] = {0, size};
+    for (int k = 0; k < 2 && k + 1 < argc; k++) {
+        if (!IS_INT(args[k + 1]))
+            return vm_throw(vm, "TypeError", "encoding.byte_slice expects int offsets");
+        int64_t v = args[k + 1].as.i;
+        v = v < 0 ? v + size : v;
+        bounds[k] = v < 0 ? 0 : v > size ? size : v;
+    }
+    *out = sv(vm, t->chars + bounds[0], bounds[1] > bounds[0] ? (size_t)(bounds[1] - bounds[0]) : 0);
+    return true;
+}
+NATIVE(e_byte) {
+    (void)argc;
+    if (!IS_INT(args[0]) || args[0].as.i < 0 || args[0].as.i > 255)
+        return vm_throw(vm, "ValueError", "a byte is 0 to 255");
+    char c = (char)args[0].as.i;
+    *out = sv(vm, &c, 1);
+    return true;
+}
 static void make_encoding(VM *vm, ObjModule *m) {
+    module_set_native(vm, m, "xor", e_xor, 2, 2);
+    module_set_native(vm, m, "byte_length", e_byte_length, 1, 1);
+    module_set_native(vm, m, "byte_at", e_byte_at, 2, 2);
+    module_set_native(vm, m, "byte_slice", e_byte_slice, 2, 3);
+    module_set_native(vm, m, "byte", e_byte, 1, 1);
     module_set_native(vm, m, "base64_encode", e_base64_encode, 1, 1);
     module_set_native(vm, m, "base64_decode", e_base64_decode, 1, 1);
     module_set_native(vm, m, "base64url_encode", e_base64url_encode, 1, 1);
@@ -2436,9 +2497,10 @@ NATIVE(h_escape) {
 /* ---------------------------------------------------------------- registry */
 
 void lib_json_module(VM *vm, ObjModule *m);
+void lib_ffi_module(VM *vm, ObjModule *m);
 
 static const char *unavailable[] = {"web", "net", "thread", "sqlite", "regex", "desktop", "crypto", "compress",
-                                    "yaml", "flywheel", NULL};
+                                    "yaml", "flywheel", "websocket", NULL};
 bool lib_is_native_module(const char *name) {
     for (int i = 0; unavailable[i]; i++)
         if (!strcmp(unavailable[i], name))
@@ -2453,7 +2515,7 @@ NATIVE(hot_never) {
 }
 ObjModule *lib_native_module(VM *vm, const char *name) {
     static const char *known[] = {"math", "fs", "os", "time", "io", "json", "testing", "collections",
-                                  "encoding", "uuid", "html", "svg", "gc", "core", "hot", "toml", NULL};
+                                  "encoding", "uuid", "html", "svg", "gc", "core", "hot", "toml", "ffi", NULL};
     bool ok = false;
     for (int i = 0; known[i]; i++)
         if (!strcmp(known[i], name))
@@ -2491,6 +2553,8 @@ ObjModule *lib_native_module(VM *vm, const char *name) {
         module_set_native(vm, m, "range", c_range, 1, 2);
     else if (!strcmp(name, "encoding"))
         make_encoding(vm, m);
+    else if (!strcmp(name, "ffi"))
+        lib_ffi_module(vm, m);
     else if (!strcmp(name, "uuid")) {
         module_set_native(vm, m, "v4", u_v4, 0, 0);
         module_set_native(vm, m, "v7", u_v7, 0, 0);

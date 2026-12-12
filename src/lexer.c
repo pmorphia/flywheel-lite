@@ -96,6 +96,8 @@ bool lx_vector_tag(const char *tag, size_t n) {
     return n == 7 && memcmp(tag, "vector", 6) == 0 && tag[6] >= '2' && tag[6] <= '4';
 }
 bool lx_void_tag(const char *tag, size_t n) {
+    if (n > 5 && memcmp(tag, "html.", 5) == 0) /* <html.br> after import html */
+        return lx_html_void(tag + 5, n - 5);
     if (lx_html_void(tag, n) || lx_vector_tag(tag, n))
         return true;
     for (int i = 0; i < void_components.count; i++)
