@@ -9,7 +9,7 @@
  *       13 | print divide(1, 0)
  *          |       ^^^^^^^^^^^^
  *
- * The output matches the Flywheel compiler's (runtime/diagnostic.inc there) and flywheel.js's. */
+ * The output matches the Flywheel compiler's (runtime/diagnostic.inc there) and flywheel js's. */
 #include "lite.h"
 #include <ctype.h>
 #include <sys/stat.h>
