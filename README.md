@@ -5,8 +5,8 @@ not a new language: it reads the same source as the Flywheel compiler and aims t
 output. Where the compiler builds a native executable through LLVM, Flywheel Lite compiles a file to
 bytecode in memory and runs it straight away.
 
-Flywheel Lite is currently in its **beta** phase: version **2.20 (beta-20)**, following Flywheel
-2.35 (`flywheel-lite --version`).
+Flywheel Lite is currently in its **beta** phase: version **2.21 (beta-21)**, following Flywheel
+2.40 (`flywheel-lite --version`).
 
 Why it exists:
 
@@ -122,6 +122,7 @@ nullable values, `try`/`catch`/`finally`, named errors, declared error types (`e
 `throw Name with "message"`), `assert`, `defer`, `Result`, reactive variables (`reactive`, `when`,
 `computed`), `struct` value types, the built-in `vector2`/`vector3`/`vector4` types (also written `<vector3 x=1 y=2 z=3>`) and
 `slice`s (`a:b`, `text[:5]`, `xs[::-1]`, `operator :`), `x .= f()`, `x++`/`x--`, `**` and `**=`, one-call `run` bodies (`if x run f()`, `else run g()`, `for i in xs run f(i)`),
+block bodies in braces (`if x { f() }`, `class A { ... }`), keywords in any case (`If x Do` ... `END`),
 negated bool aliases (`bool on/off`), units (`unitns name`, `unit`, `unitconv`, quantity
 literals such as `100m`, quantity types of any numeric type such as `u8[time]` and
 `float[metric.length]`, `x in cm`, `type`/`unit`/`unitns`, units shared across modules, `unitconv A = B`

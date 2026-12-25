@@ -34,6 +34,52 @@ size_t lx_identifier_end(const char *s, size_t n, size_t p) {
 }
 static bool is_space(char c) { return isspace((unsigned char)c) != 0; }
 
+/* The reserved words, then the words that are keywords only where one is expected. */
+static const char *hard_words[] = {
+    "import", "as", "var", "const", "class", "function", "component", "returns", "return", "if",
+    "else", "while", "do", "for", "in", "end", "break", "continue", "try", "catch", "finally",
+    "throw", "this", "attr", "true", "false", "null", "void", "weak", "and", "or", "not", "enum",
+    "interface", "extends", "implements", "match", "case", "super", "is", "which", "elements",
+    "defer", "unless", "otherwise", NULL};
+static const char *soft_words[] = {
+    "run", "when", "with", "spawn", "assert", "reactive", "computed", "struct", "error", "unitns",
+    "unit", "unitconv", "constructor", "destructor", "operator", "public", "private", "protected",
+    "static", "readonly", NULL};
+static KeywordNames keyword_names;
+KeywordNames lx_set_keyword_names(KeywordNames set) {
+    KeywordNames saved = keyword_names;
+    keyword_names = set;
+    return saved;
+}
+static char lower_char(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
+static bool same_word(const char *s, size_t n, const char *word) {
+    for (size_t i = 0; i < n; i++)
+        if (!word[i] || lower_char(s[i]) != word[i])
+            return false;
+    return word[n] == '\0';
+}
+static bool capitalized(const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if (s[i] >= 'A' && s[i] <= 'Z')
+            return true;
+    return false;
+}
+static bool is_keyword_name(const char *s, size_t n) {
+    for (int i = 0; i < keyword_names.count; i++)
+        if (strlen(keyword_names.names[i]) == n && memcmp(keyword_names.names[i], s, n) == 0)
+            return true;
+    return false;
+}
+bool lx_is_word(const char *s, size_t n, const char *word) {
+    return same_word(s, n, word) && (!capitalized(s, n) || !is_keyword_name(s, n));
+}
+static const char *find_word(const char *s, size_t n, const char **list) {
+    for (int i = 0; list[i]; i++)
+        if (same_word(s, n, list[i]))
+            return list[i];
+    return NULL;
+}
+
 bool lx_literal_open(const char *s, size_t n, size_t p) {
     return s[p] == '{' && (p + 1 >= n || is_space(s[p + 1]));
 }
@@ -110,12 +156,12 @@ VoidComponents lx_scan_void_components(Arena *arena, const char *s, size_t n) {
     VoidComponents out = {NULL, 0};
     int cap = 0;
     for (size_t p = 0; p + 4 <= n; p++) {
-        if (memcmp(s + p, "void", 4) != 0 || (p > 0 && ident_char(s[p - 1])))
+        if (!same_word(s + p, 4, "void") || (p > 0 && ident_char(s[p - 1])))
             continue;
         size_t q = p + 4, gap = q;
         while (q < n && (s[q] == ' ' || s[q] == '\t'))
             q++;
-        if (q == gap || q + 9 > n || memcmp(s + q, "component", 9) != 0)
+        if (q == gap || q + 9 > n || !same_word(s + q, 9, "component"))
             continue;
         q += 9;
         gap = q;
@@ -199,7 +245,7 @@ static bool markup_argument_start(const char *s, size_t n, size_t p) {
         NAME();
         static const char *ops[] = {"and", "or", "not", "in", "is", "as", "otherwise", NULL};
         for (int i = 0; ops[i]; i++)
-            if (strlen(ops[i]) == p - begin && memcmp(ops[i], s + begin, p - begin) == 0)
+            if (same_word(s + begin, p - begin, ops[i]))
                 return false;
         SPACE();
         if (p < n && (s[p] == '=' || s[p] == '>' || (s[p] == '/' && p + 1 < n && s[p + 1] == '>')))
@@ -312,6 +358,10 @@ static bool tok_is(const Token *t, const char *s) {
     return (size_t)t->len == strlen(s) && memcmp(t->text, s, (size_t)t->len) == 0;
 }
 
+static bool tok_word(const Token *t, const char *word) {
+    return t->kind == T_ID && lx_is_word(t->text, (size_t)t->len, word);
+}
+
 static void validate_utf8(Lexer *L) {
     const unsigned char *s = (const unsigned char *)L->src;
     size_t n = L->n;
@@ -380,7 +430,8 @@ static bool lex_text(Arena *arena, const char *src, size_t len, TokenList *out, 
             continue;
         }
         if (c == '\n' || c == ';') {
-            if (c == '\n' && !L.group && out->count) {
+            /* inside brackets that matters for the block bodies they may hold */
+            if (c == '\n' && out->count) {
                 Token *last = &out->items[out->count - 1];
                 static const char *joins[] = {"+",  "-",  "*",  "/",  "//", "%",  "==", "!=",
                                               "<=", ">=", "=",  "+=", "-=", "*=", "/=", "//=",
@@ -395,8 +446,7 @@ static bool lex_text(Arena *arena, const char *src, size_t len, TokenList *out, 
                                 (tok_is(&out->items[out->count - 2], ".") ||
                                  tok_is(&out->items[out->count - 2], ":"));
                 if ((join && !wildcard) ||
-                    (last->kind == T_ID &&
-                     (tok_is(last, "and") || tok_is(last, "or") || tok_is(last, "otherwise")))) {
+                    tok_word(last, "and") || tok_word(last, "or") || tok_word(last, "otherwise")) {
                     advance(&L, L.p + 1);
                     continue;
                 }
@@ -472,8 +522,8 @@ static bool lex_text(Arena *arena, const char *src, size_t len, TokenList *out, 
             size_t idn = e - L.p;
             emit(&L, T_ID, id, idn, e);
             Token *t = &out->items[out->count - 1];
-            L.expected = tok_is(t, "return") || tok_is(t, "do") ||
-                         tok_is(t, "and") || tok_is(t, "or") || tok_is(t, "not") || tok_is(t, "in");
+            L.expected = tok_word(t, "return") || tok_word(t, "do") || tok_word(t, "and") ||
+                         tok_word(t, "or") || tok_word(t, "not") || tok_word(t, "in");
             continue;
         }
         if (isdigit((unsigned char)c)) {
@@ -511,13 +561,14 @@ static bool lex_text(Arena *arena, const char *src, size_t len, TokenList *out, 
         if ((c == '+' || c == '-') && L.p + 1 < n && s[L.p + 1] == c) {
             char after = L.p + 2 < n ? s[L.p + 2] : '\n';
             bool ends = after == ' ' || after == '\t' || after == '\r' || after == '\n' ||
-                        after == ';' || after == '#';
+                        after == ';' || after == '#' || after == '}';
             Token *last = out->count ? &out->items[out->count - 1] : NULL;
             bool postfix = last && !L.expected && ends && L.p > 0 && s[L.p - 1] != ' ' &&
                            s[L.p - 1] != '\t' &&
                            (last->kind == T_ID || tok_is(last, ")") || tok_is(last, "]"));
             size_t al;
-            bool prefix = (!last || last->kind == T_NL || tok_is(last, "do") || tok_is(last, "else")) &&
+            bool prefix = (!last || last->kind == T_NL || tok_word(last, "do") || tok_word(last, "else") ||
+                           (last->kind == T_OP && tok_is(last, "{"))) &&
                           L.p + 2 < n && lx_letter_scalar(lx_scalar_at(s, n, L.p + 2, &al));
             if (postfix || prefix) {
                 emit(&L, T_OP, s + L.p, 2, L.p + 2);
@@ -558,6 +609,75 @@ static bool lex_text(Arena *arena, const char *src, size_t len, TokenList *out, 
     return true;
 }
 
+/* Adds to keyword_names the capitalized keyword spellings that stand where only a name can:
+ * declared, imported, after `returns` or `extends`, before `=`, ... Returns whether the tokens
+ * have a reserved word in another case. Follows keywordNames in Flywheel's src/frontend.cpp. */
+static bool find_keyword_names(Arena *arena, const TokenList *tokens) {
+    static const char *declares[] = {"class", "struct", "interface", "enum", "function", "component",
+                                     "extends", "implements", NULL};
+    static const char *types[] = {"returns", "as", "is", NULL};
+    static const char *values[] = {"true", "false", "null", "this", "super", "not", "void",
+                                   "function", "weak", "attr", NULL};
+    static const char *nouns[] = {"class", "component", "match", "function", "interface", "enum",
+                                  "elements", "case", NULL};
+    bool importing = false, variants = false;
+    const Token *ts = tokens->items;
+#define OP(n, s) (i + (n) < tokens->count && ts[i + (n)].kind == T_OP && tok_is(&ts[i + (n)], s))
+    for (int i = 0; i + 1 < tokens->count; i++) {
+        const Token *t = &ts[i], *before = i ? &ts[i - 1] : NULL;
+        size_t n = (size_t)t->len;
+        if (t->kind == T_NL)
+            importing = importing && t->depth > 0;
+        if (t->kind != T_ID)
+            continue;
+        if (same_word(t->text, n, "import") &&
+            (!before || before->kind == T_NL || same_word(before->text, (size_t)before->len, "public"))) {
+            importing = true;
+            variants = variants || capitalized(t->text, n);
+            continue;
+        }
+        if (!capitalized(t->text, n))
+            continue;
+        bool hard = find_word(t->text, n, hard_words) != NULL;
+        if (!hard && !find_word(t->text, n, soft_words))
+            continue;
+        variants = variants || hard;
+        if (before && before->kind == T_OP && tok_is(before, ".") && !importing)
+            continue;
+        const Token *after = &ts[i + 1];
+        bool value = find_word(t->text, n, values) != NULL;
+        bool named = importing && !same_word(t->text, n, "as");
+        if (before && before->kind == T_ID)
+            named = named || find_word(before->text, (size_t)before->len, declares) ||
+                    (!value && find_word(before->text, (size_t)before->len, types));
+        named = named || OP(1, "=");
+        /* `end)` closes a function in an argument list; `int END)` is a parameter */
+        named = named ||
+                (!value && (!same_word(t->text, n, "end") || (before && before->kind == T_ID)) &&
+                 (OP(1, ",") || OP(1, ")") || OP(1, "]")));
+        named = named || (OP(1, ".") && !after->spaced && !same_word(t->text, n, "this") &&
+                          !same_word(t->text, n, "super") && ts[i + 2].kind == T_ID && !ts[i + 2].spaced);
+        named = named || (OP(1, "?") && !after->spaced);
+        if (find_word(t->text, n, nouns))
+            named = named || (OP(1, "[") && !after->spaced) ||
+                    (after->kind == T_ID && ((OP(2, "=") && !same_word(t->text, n, "component")) ||
+                                             OP(2, ",") || OP(2, ")")));
+        if (named && !is_keyword_name(t->text, n)) {
+            KeywordNames *k = &keyword_names;
+            if (k->count == k->cap) {
+                k->cap = GROW_CAP(k->cap);
+                const char **names = arena_alloc(arena, sizeof(char *) * (size_t)k->cap);
+                if (k->count)
+                    memcpy(names, k->names, sizeof(char *) * (size_t)k->count);
+                k->names = names;
+            }
+            k->names[k->count++] = arena_strndup(arena, t->text, n);
+        }
+    }
+#undef OP
+    return variants;
+}
+
 bool lex_source(Arena *arena, const char *src, size_t len, TokenList *out, CompileError *err,
                 int line_offset) {
     /* CRLF line endings (Windows editors, or text-mode writes) read as LF, so a string literal
@@ -572,5 +692,25 @@ bool lex_source(Arena *arena, const char *src, size_t len, TokenList *out, Compi
         src = copy;
         len = m;
     }
-    return lex_text(arena, src, len, out, err, line_offset);
+    if (!lex_text(arena, src, len, out, err, line_offset))
+        return false;
+    int known = keyword_names.count;
+    bool variants = find_keyword_names(arena, out);
+    if (!variants)
+        return true;
+    /* a name does not continue a line or start markup as the keyword would */
+    if (keyword_names.count != known && !lex_text(arena, src, len, out, err, line_offset))
+        return false;
+    for (int i = 0; i < out->count; i++) {
+        Token *t = &out->items[i];
+        /* a member keeps its spelling: `Key.End` */
+        if (t->kind != T_ID || !capitalized(t->text, (size_t)t->len) ||
+            is_keyword_name(t->text, (size_t)t->len) ||
+            (i && out->items[i - 1].kind == T_OP && tok_is(&out->items[i - 1], ".")))
+            continue;
+        const char *word = find_word(t->text, (size_t)t->len, hard_words);
+        if (word)
+            t->text = word;
+    }
+    return true;
 }

@@ -167,9 +167,25 @@ static void newlines(Parser *P) {
     while (peek(P, 0)->kind == T_NL)
         take(P);
 }
+/* At the end of a statement: a line end, or the `}` closing the block it is in. */
+static bool ends(Parser *P, int n) {
+    Token *t = peek(P, n);
+    return t->kind == T_NL || t->kind == T_EOF || (t->kind == T_OP && tis(t, "}"));
+}
+static bool opens_braces(Parser *P, int n) {
+    return peek(P, n)->kind == T_OP && tis(peek(P, n), "{");
+}
+/* A keyword (reserved words are lower case by now) or, for `soft`, a soft one in any case. */
+static bool at_word(Parser *P, const char *word) {
+    return peek(P, 0)->kind == T_ID && tis(peek(P, 0), word);
+}
+static bool soft(Parser *P, const char *word) {
+    Token *t = peek(P, 0);
+    return t->kind == T_ID && lx_is_word(t->text, (size_t)t->len, word);
+}
 static void finish(Parser *P) {
     Token *t = peek(P, 0);
-    if (t->kind != T_NL && t->kind != T_EOF) {
+    if (!ends(P, 0)) {
         char got[64];
         snprintf(got, sizeof got, "%.*s", t->len > 40 ? 40 : t->len, t->text);
         pfail_at(P, t->line, t->col, "expected end of statement, got '%s'", got);
@@ -229,13 +245,15 @@ static bool speculate(Parser *P, SpecFn fn, void *ctx) {
     jmp_buf *saved = P->jmp;
     int pos = P->pos;
     int nbody = P->nbody, which_depth = P->which_depth;
-    bool no_ternary = P->no_ternary;
+    bool no_ternary = P->no_ternary, else_open = P->else_open, catch_open = P->catch_open;
     if (setjmp(jb)) {
         P->jmp = saved;
         P->pos = pos;
         P->nbody = nbody;
         P->which_depth = which_depth;
         P->no_ternary = no_ternary;
+        P->else_open = else_open;
+        P->catch_open = catch_open;
         return false;
     }
     P->jmp = &jb;
@@ -1157,7 +1175,7 @@ static Node *prefix_inner(Parser *P) {
                 e = o;
             }
         }
-    } else if (t->kind == T_ID && tis(t, "spawn") && peek(P, 1)->kind == T_ID && peek(P, 1)->line == t->line) {
+    } else if (soft(P, "spawn") && peek(P, 1)->kind == T_ID && peek(P, 1)->line == t->line) {
         e = spawn(P);
     } else if (t->kind == T_ID && tis(t, "function") && ptext(P, 1, "(")) {
         e = lambda(P);
@@ -1432,7 +1450,7 @@ static bool argument_start(const Token *t) {
 }
 static Node *outer(Parser *P) {
     Token *first = peek(P, 0);
-    if (first->kind == T_ID && tis(first, "spawn") && peek(P, 1)->kind == T_ID && peek(P, 1)->line == first->line) {
+    if (soft(P, "spawn") && peek(P, 1)->kind == T_ID && peek(P, 1)->line == first->line) {
         Node *e = expression(P, 0);
         e->outer = true;
         return e;
@@ -1462,7 +1480,7 @@ static Node *outer(Parser *P) {
         (argument_start(k) || (ptext(P, 0, "[") && k->kind == T_OP && k->spaced) || grouped ||
          (callable && attached_sign(P, 0)))) {
         /* a word operator such as `and` is not an argument */
-        if (!(k->kind == T_ID && precedence(k) > 0)) {
+        if (!(k->kind == T_ID && (precedence(k) > 0 || tis(k, "else")))) {
             Node *n = node(P, N_CALL, "", e->line, e->col);
             nl_push(P->arena, &n->args, e);
             do {
@@ -1493,7 +1511,7 @@ static bool block_end(Parser *P) {
     if (literal_kind(t))
         return false;
     return tis(t, "end") || tis(t, "else") || tis(t, "catch") || tis(t, "finally") ||
-           tis(t, "case");
+           tis(t, "case") || tis(t, "}");
 }
 static void push_statement(Parser *P, NodeList *out, Node *s) {
     nl_push(P->arena, out, s);
@@ -1501,10 +1519,17 @@ static void push_statement(Parser *P, NodeList *out, Node *s) {
         nl_push(P->arena, out, P->pending.items[i]);
     P->pending.count = 0;
 }
-static void block(Parser *P, NodeList *out) {
+/* `takes_else`, `takes_catch`: the statement the block is in, not ended by `}`, can still take an
+   `else` or a `catch`. */
+static void block(Parser *P, NodeList *out, bool takes_else, bool takes_catch) {
+    bool elses = P->else_open, catches = P->catch_open;
+    P->else_open = takes_else;
+    P->catch_open = takes_catch;
     newlines(P);
     while (!block_end(P))
         push_statement(P, out, statement(P));
+    P->else_open = elses;
+    P->catch_open = catches;
     /* defer: the rest of the block becomes a try whose finally is the deferred statement. */
     for (int i = out->count - 1; i >= 0; --i) {
         if (out->items[i]->kind != S_DEFER)
@@ -1520,6 +1545,162 @@ static void block(Parser *P, NodeList *out) {
     }
 }
 
+static void push_depth(Parser *P, int depth) {
+    if (P->nbody == P->capbody) {
+        P->capbody = GROW_CAP(P->capbody);
+        int *nd = arena_alloc(P->arena, sizeof(int) * (size_t)P->capbody);
+        if (P->nbody)
+            memcpy(nd, P->body_depths, sizeof(int) * (size_t)P->nbody);
+        P->body_depths = nd;
+    }
+    P->body_depths[P->nbody++] = depth;
+}
+static bool runs(Parser *P);
+static void run_body(Parser *P, NodeList *out);
+/* Moves past line ends to the `do`, `run`, or `{` that starts a body, when one follows. */
+static bool to_body(Parser *P) {
+    int saved = P->pos;
+    newlines(P);
+    if (at_word(P, "do") || soft(P, "run") || opens_braces(P, 0))
+        return true;
+    P->pos = saved;
+    return false;
+}
+/* A block's body starts, after its header: with `{`, on this line or a later one (true), or with
+   the end of the line, up to `end`. close_body ends either. */
+static bool open_body(Parser *P) {
+    int saved = P->pos;
+    newlines(P);
+    if (opens_braces(P, 0)) {
+        push_depth(P, take(P)->depth); /* line ends inside the braces count again */
+        newlines(P);
+        return true;
+    }
+    P->pos = saved;
+    finish(P);
+    return false;
+}
+static void close_body(Parser *P, bool braces) {
+    expect(P, braces ? "}" : "end");
+    if (braces)
+        P->nbody--;
+}
+static bool body_ends(Parser *P) {
+    return peek(P, 0)->kind == T_EOF || at_word(P, "end") ||
+           (peek(P, 0)->kind == T_OP && tis(peek(P, 0), "}"));
+}
+/* The body after `do` (up to `end` or a clause such as `else`, which the caller reads) or in
+   braces, closing brace included. True when it was in braces. */
+static bool do_body(Parser *P, NodeList *out, bool takes_else) {
+    to_body(P);
+    if (!opens_braces(P, 0))
+        expect(P, "do");
+    bool braces = open_body(P);
+    block(P, out, takes_else && !braces, false);
+    if (braces)
+        close_body(P, true);
+    return braces;
+}
+static void spec_else_do(Parser *P, void *ctx) {
+    if (at_word(P, "if") || at_word(P, "unless")) {
+        take(P);
+        newlines(P);
+        expression(P, 0);
+    }
+    to_body(P);
+    *(bool *)ctx = !soft(P, "run") && !opens_braces(P, 0); /* `do`, or lines after a bare `else` */
+}
+/* Whether the `else` after a body that needs no `end` (`run call` or braces) belongs to its
+   statement; takes the `else` if so. It may stand on a later line. There, inside an `if ... do`
+   that can still take one, an `else` that opens with `do` is that outer statement's. */
+static bool else_follows(Parser *P, bool chain) {
+    int saved = P->pos;
+    newlines(P);
+    bool same_line = P->pos == saved;
+    if (at_word(P, "else")) {
+        take(P);
+        int after = P->pos;
+        newlines(P);
+        bool conditional = at_word(P, "if") || at_word(P, "unless");
+        bool opens_do = false;
+        if (P->else_open && !same_line && !speculate(P, spec_else_do, &opens_do))
+            opens_do = true;
+        P->pos = after;
+        if (!opens_do && (chain || !conditional))
+            return true;
+    }
+    P->pos = saved;
+    return false;
+}
+/* `run call`, `do ... end`, or braces, and the end of the statement. */
+static void whole_body(Parser *P, NodeList *out) {
+    to_body(P);
+    if (runs(P))
+        run_body(P, out);
+    else if (!do_body(P, out, false))
+        expect(P, "end");
+    finish(P);
+}
+/* What follows `else`: `if ...` (a chain) or a body. With nothing else on its line, `else` needs
+   no `do`. */
+static void else_body(Parser *P, NodeList *out, bool chain) {
+    bool bare = peek(P, 0)->kind == T_NL;
+    newlines(P);
+    if (chain && (at_word(P, "if") || at_word(P, "unless")))
+        nl_push(P->arena, out, statement(P));
+    else if (bare && !at_word(P, "do") && !soft(P, "run") && !opens_braces(P, 0)) {
+        block(P, out, false, false);
+        expect(P, "end");
+        finish(P);
+    } else
+        whole_body(P, out);
+}
+/* The bodies of `if` and `when`, after the condition. Only `do` needs an `end`. */
+static void if_bodies(Parser *P, Node *s, bool chain) {
+    to_body(P);
+    bool closed = true;
+    if (runs(P))
+        run_body(P, &s->body);
+    else
+        closed = do_body(P, &s->body, true);
+    if (closed ? else_follows(P, chain) : accept(P, "else")) {
+        else_body(P, &s->other, chain);
+        return;
+    }
+    if (!closed)
+        expect(P, "end");
+    finish(P);
+}
+/* Whether the clause `word` of a try follows. After a complete `try` in braces, one on a later
+   line belongs to an enclosing `try` without braces unless it has braces itself. */
+static bool clause_follows(Parser *P, const char *word, bool closed, bool complete) {
+    int saved = P->pos;
+    if (closed)
+        newlines(P);
+    bool same_line = P->pos == saved;
+    if (at_word(P, word)) {
+        if (!closed || same_line || !P->catch_open || !complete)
+            return true;
+        int n = 1;
+        while (!ends(P, n) && !opens_braces(P, n))
+            ++n;
+        while (peek(P, n)->kind == T_NL)
+            ++n;
+        if (opens_braces(P, n))
+            return true;
+    }
+    P->pos = saved;
+    return false;
+}
+/* A part of a try; true when it was in braces. */
+static bool try_part(Parser *P, NodeList *out, bool last) {
+    bool braces = open_body(P);
+    block(P, out, false, !braces && !last);
+    if (braces)
+        close_body(P, true);
+    return braces;
+}
+
 typedef struct {
     const char *type, *name;
 } TypeBinding;
@@ -1532,7 +1713,11 @@ static void spec_pattern_type(Parser *P, void *ctx) {
     TypeBinding *b = ctx;
     b->type = parse_type(P);
     b->name = tstr(P, identifier(P));
-    if (!ptext(P, 0, P->match_arrows ? "=>" : "do") && !ptext(P, 0, "if"))
+    if (P->match_arrows)
+        newlines(P);
+    else
+        to_body(P);
+    if (!(P->match_arrows ? ptext(P, 0, "=>") : at_word(P, "do") || opens_braces(P, 0)) && !ptext(P, 0, "if"))
         pfail(P, "pattern%s", "");
 }
 typedef struct {
@@ -1545,7 +1730,7 @@ static void spec_assert_call(Parser *P, void *ctx) {
     if (accept(P, ","))
         a->msg = expression(P, 0);
     expect(P, ")");
-    if (peek(P, 0)->kind != T_NL && peek(P, 0)->kind != T_EOF)
+    if (!ends(P, 0))
         pfail(P, "not a call%s", "");
 }
 
@@ -1553,13 +1738,16 @@ typedef struct {
     Node *cond;
 } WhenParts;
 static void spec_when(Parser *P, void *ctx) {
+    newlines(P);
+    if (at_word(P, "do"))
+        pfail(P, "expected a condition%s", "");
     ((WhenParts *)ctx)->cond = expression(P, 0);
-    if (!ptext(P, 0, "do") && !(ptext(P, 0, "run") && peek(P, 0)->kind == T_ID))
+    if (!to_body(P))
         pfail(P, "expected do%s", "");
 }
 /* `run` (a soft keyword) introduces a one-call body: `if/while/for/when ... run call`. */
 static bool runs(Parser *P) {
-    if (!ptext(P, 0, "run") || peek(P, 0)->kind != T_ID)
+    if (!soft(P, "run"))
         return false;
     take(P);
     return true;
@@ -1568,8 +1756,9 @@ static bool runs(Parser *P) {
 /* The call after `run`, with no `end`. It cannot be a keyword statement, a declaration, or an
    assignment. */
 static void run_body(Parser *P, NodeList *out) {
+    newlines(P);
     Token *t = peek(P, 0);
-    if (t->kind == T_NL || t->kind == T_EOF)
+    if (ends(P, 0))
         pfail(P, RUN_USAGE "%s", "");
     static const char *keywords[] = {
         "import", "var",   "const",    "class", "function", "component", "return",   "if",
@@ -1583,7 +1772,7 @@ static void run_body(Parser *P, NodeList *out) {
     static const char *assign_ops[] = {"=", "+=", "-=", "*=", "/=", "//=", "%=", "**=", ".=", "++", "--", NULL};
     Token *nx = peek(P, 0);
     if (nx->kind == T_OP && in_list(nx, assign_ops))
-        pfail(P, RUN_USAGE "; assignments need 'do' ... 'end'%s", "");
+        pfail(P, RUN_USAGE "; assignments need 'do' ... 'end' or { ... }%s", "");
     /* A bare name or member calls it with no arguments, as a statement does: `run main_loop`. */
     Node *e = s->target;
     if (e->kind != N_CALL && !((e->kind == N_NAME || e->kind == N_MEMBER) && !e->grouped))
@@ -1595,41 +1784,6 @@ static void run_body(Parser *P, NodeList *out) {
         s->target = call;
     }
     nl_push(P->arena, out, s);
-}
-static void spec_run_condition(Parser *P, void *ctx) {
-    (void)ctx;
-    expression(P, 0);
-    if (!ptext(P, 0, "run") || peek(P, 0)->kind != T_ID)
-        pfail(P, "expected run%s", "");
-}
-/* After `if condition run call`, the chain continues with `else run call` or
-   `else if condition run call`, on the same line or the next. Any other `else` belongs to an
-   enclosing `if ... do`. */
-static void run_else(Parser *P, Node *s) {
-    int saved = P->pos;
-    newlines(P);
-    if (ptext(P, 0, "else") && peek(P, 0)->kind == T_ID) {
-        int else_pos = P->pos;
-        take(P);
-        if (runs(P)) {
-            run_body(P, &s->other);
-            finish(P);
-            return;
-        }
-        if ((ptext(P, 0, "if") || ptext(P, 0, "unless")) && peek(P, 0)->kind == T_ID) {
-            int if_pos = P->pos;
-            take(P);
-            bool chained = speculate(P, spec_run_condition, NULL);
-            P->pos = if_pos;
-            if (chained) {
-                nl_push(P->arena, &s->other, statement(P));
-                return;
-            }
-        }
-        P->pos = else_pos;
-    }
-    P->pos = saved;
-    finish(P);
 }
 /* `bool name/negated = ...` */
 static bool alias_declaration(Parser *P) {
@@ -1672,18 +1826,18 @@ static Node *statement_inner(Parser *P) {
         /* throw value, throw Type with "message", throw "Name" with "message" */
         s->kind = S_THROW;
         s->expr = expression(P, 0);
-        if (ptext(P, 0, "with") && peek(P, 0)->kind == T_ID) {
+        if (soft(P, "with")) {
             take(P);
             s->op = "with";
-            if (peek(P, 0)->kind == T_NL || peek(P, 0)->kind == T_EOF)
+            if (ends(P, 0))
                 pfail(P, "'with' expects a message, such as throw BadInput with \"the input is bad\"%s", "");
             s->target = expression(P, 0);
-        } else if (peek(P, 0)->kind != T_NL && peek(P, 0)->kind != T_EOF)
+        } else if (!ends(P, 0))
             pfail(P, "expected 'with' before the message, such as throw \"Name\" with \"message\"%s", "");
         finish(P);
         return s;
     }
-    if (ptext(P, 0, "assert") && peek(P, 0)->kind == T_ID) {
+    if (soft(P, "assert")) {
         static const char *not_keyword[] = {"=", "+=", "-=", "*=", "/=", "//=", "%=", "**=", ".=", "++", "--",
                                             ".", "[", ")", ",", NULL};
         Token *nx = peek(P, 1);
@@ -1699,7 +1853,7 @@ static Node *statement_inner(Parser *P) {
             }
             if (!a.cond) {
                 a.cond = expression(P, 0);
-                if (peek(P, 0)->kind != T_NL && peek(P, 0)->kind != T_EOF) {
+                if (!ends(P, 0)) {
                     accept(P, ",");
                     a.msg = expression(P, 0);
                 }
@@ -1722,11 +1876,11 @@ static Node *statement_inner(Parser *P) {
     }
     if (accept(P, "try")) {
         s->kind = S_TRY;
-        finish(P);
-        block(P, &s->body);
+        bool closed = try_part(P, &s->body, false); /* the last part was in braces: no `end` */
         bool catch_all = false;
         int cap = 0;
-        while (accept(P, "catch")) {
+        while (clause_follows(P, "catch", closed, s->ncatches > 0)) {
+            take(P);
             if (catch_all)
                 pfail(P, "catch-all must be the last catch clause%s", "");
             const char *t = NULL, *name = NULL;
@@ -1770,18 +1924,18 @@ static Node *statement_inner(Parser *P) {
             s->catch_types[s->ncatches] = t;
             s->catch_names[s->ncatches] = name;
             memset(&s->catches[s->ncatches], 0, sizeof(NodeList));
-            finish(P);
-            block(P, &s->catches[s->ncatches]);
+            closed = try_part(P, &s->catches[s->ncatches], false);
             s->ncatches++;
         }
-        if (accept(P, "finally")) {
-            finish(P);
-            block(P, &s->finalizer);
+        if (clause_follows(P, "finally", closed, s->ncatches > 0)) {
+            take(P);
+            closed = try_part(P, &s->finalizer, true);
             s->has_else = true; /* marks an explicit finalizer */
         }
         if (s->ncatches == 0 && !s->has_else)
             pfail_at(P, s->line, s->col, "try requires catch or finally%s", "");
-        expect(P, "end");
+        if (!closed)
+            expect(P, "end");
         finish(P);
         return s;
     }
@@ -1789,85 +1943,51 @@ static Node *statement_inner(Parser *P) {
         /* `unless condition` is `if not (condition)` */
         bool negated = tis(take(P), "unless");
         s->kind = S_IF;
+        newlines(P);
         s->expr = expression(P, 0);
         if (negated) {
             Node *n = node(P, N_UNARY, "not", s->expr->line, s->expr->col);
             nl_push(P->arena, &n->args, s->expr);
             s->expr = n;
         }
-        if (runs(P)) {
-            run_body(P, &s->body);
-            run_else(P, s);
-            return s;
-        }
-        expect(P, "do");
-        finish(P);
-        block(P, &s->body);
-        if (accept(P, "else")) {
-            if (ptext(P, 0, "if") || ptext(P, 0, "unless")) {
-                nl_push(P->arena, &s->other, statement(P));
-                return s;
-            }
-            if (runs(P)) {
-                run_body(P, &s->other);
-                finish(P);
-                return s;
-            }
-            expect(P, "do");
-            finish(P);
-            block(P, &s->other);
-        }
-        expect(P, "end");
-        finish(P);
+        if_bodies(P, s, true);
         return s;
     }
     if (accept(P, "match")) {
         s->kind = S_MATCH;
+        newlines(P);
         s->expr = expression(P, 0);
-        finish(P);
+        bool braces = open_body(P);
         match_cases(P, s, false);
+        close_body(P, braces);
         finish(P);
         return s;
     }
     if (accept(P, "while")) {
         s->kind = S_WHILE;
+        newlines(P);
         s->expr = expression(P, 0);
-        if (runs(P)) {
-            run_body(P, &s->body);
-            finish(P);
-            return s;
-        }
-        expect(P, "do");
-        finish(P);
-        block(P, &s->body);
-        expect(P, "end");
-        finish(P);
+        whole_body(P, &s->body);
         return s;
     }
     if (accept(P, "for")) {
         s->kind = S_FOR;
+        newlines(P);
         if (ptext(P, 0, "("))
             pfail(P, "use 'for item in items do'; parentheses are not allowed around the binding%s", "");
         s->name = tstr(P, identifier(P));
         if (accept(P, ","))
             s->op = tstr(P, identifier(P));
+        newlines(P);
         expect(P, "in");
+        newlines(P);
         s->expr = expression(P, 0);
-        if (runs(P)) {
-            run_body(P, &s->body);
-            finish(P);
-            return s;
-        }
-        expect(P, "do");
-        finish(P);
-        block(P, &s->body);
-        expect(P, "end");
-        finish(P);
+        whole_body(P, &s->body);
         return s;
     }
     if (accept(P, "defer")) {
         /* `defer when condition do ... end`: a deferred when, checked between statements */
-        if (ptext(P, 0, "when") && peek(P, 0)->kind == T_ID) {
+        if (soft(P, "when")) {
             int saved = P->pos;
             Node *w = statement(P);
             if (w && w->kind == S_WHEN) {
@@ -1879,10 +1999,10 @@ static Node *statement_inner(Parser *P) {
             P->pos = saved;
         }
         s->kind = S_DEFER;
-        if (peek(P, 0)->kind == T_NL) {
-            finish(P);
-            block(P, &s->body);
-            expect(P, "end");
+        if (peek(P, 0)->kind == T_NL || opens_braces(P, 0)) {
+            bool braces = open_body(P);
+            block(P, &s->body, false, false);
+            close_body(P, braces);
             finish(P);
         } else {
             push_statement(P, &s->body, statement(P));
@@ -1893,7 +2013,7 @@ static Node *statement_inner(Parser *P) {
     }
     if (accept(P, "return")) {
         s->kind = S_RETURN;
-        if (peek(P, 0)->kind != T_NL && peek(P, 0)->kind != T_EOF)
+        if (!ends(P, 0))
             s->expr = expression(P, 0);
         finish(P);
         return s;
@@ -1905,54 +2025,23 @@ static Node *statement_inner(Parser *P) {
         return s;
     }
     /* `when condition do ... [else do ...] end` (lowered by lower.c) */
-    if (ptext(P, 0, "when") && peek(P, 0)->kind == T_ID) {
+    if (soft(P, "when")) {
         int saved = P->pos;
         Token *at = take(P);
         WhenParts w = {NULL};
-        if (peek(P, 0)->kind != T_NL && !ptext(P, 0, "do") && speculate(P, spec_when, &w)) {
+        if (speculate(P, spec_when, &w)) {
             s->kind = S_WHEN;
             s->line = at->line;
             s->col = at->col;
             s->expr = w.cond;
-            if (runs(P)) {
-                run_body(P, &s->body);
-                /* `else run call`, on the same line or the next */
-                int after = P->pos;
-                newlines(P);
-                if (ptext(P, 0, "else") && peek(P, 0)->kind == T_ID) {
-                    take(P);
-                    if (runs(P)) {
-                        run_body(P, &s->other);
-                        finish(P);
-                        return s;
-                    }
-                }
-                P->pos = after;
-                finish(P);
-                return s;
-            }
-            take(P); /* do */
-            finish(P);
-            block(P, &s->body);
-            if (accept(P, "else")) {
-                if (runs(P)) {
-                    run_body(P, &s->other);
-                    finish(P);
-                    return s;
-                }
-                expect(P, "do");
-                finish(P);
-                block(P, &s->other);
-            }
-            expect(P, "end");
-            finish(P);
+            if_bodies(P, s, false);
             return s;
         }
         P->pos = saved;
     }
     /* `reactive` and `computed` declarations */
     const char *declaration_kind = NULL;
-    if ((ptext(P, 0, "reactive") || ptext(P, 0, "computed")) && peek(P, 0)->kind == T_ID) {
+    if (soft(P, "reactive") || soft(P, "computed")) {
         int saved = P->pos;
         Token *kw = take(P);
         if (ptext(P, 0, "const"))
@@ -2128,19 +2217,19 @@ static Node *spawn(Parser *P) {
 /* The cases of a match, through its `end`. In a match expression (`arrows`) each case is
  * `case pattern => value` and the else `else => value`: each value becomes a return in the
  * body of the function the expression runs. */
-static void match_body(Parser *P, NodeList *out, bool arrows) {
+static void match_body(Parser *P, NodeList *out, bool arrows, bool last) {
     if (!arrows) {
-        expect(P, "do");
-        finish(P);
-        block(P, out);
+        if (do_body(P, out, !last))
+            newlines(P); /* the next case may follow on the same line */
         return;
     }
+    newlines(P);
     expect(P, "=>");
     Token *at = peek(P, 0);
     Node *r = tnode(P, S_RETURN, NULL, at);
     r->expr = expression(P, 0);
     nl_push(P->arena, out, r);
-    if (peek(P, 0)->kind == T_NL)
+    if (ends(P, 0))
         finish(P); /* or the next case follows on the same line */
     else if (!ptext(P, 0, "case") && !ptext(P, 0, "else") && !ptext(P, 0, "end"))
         pfail(P, "expected the next case or 'end', got '%s'", tstr(P, peek(P, 0)));
@@ -2191,40 +2280,35 @@ static void match_cases(Parser *P, Node *s, bool arrows) {
         s->guards[i] = accept(P, "if") ? expression(P, 0) : NULL;
         if (arrows && ptext(P, 0, "do"))
             pfail(P, "a match expression's cases are 'case pattern => value'; use a match statement for 'do' blocks%s", "");
-        match_body(P, &s->catches[i], arrows);
+        match_body(P, &s->catches[i], arrows, false);
         P->match_arrows = arrows;
     }
     if (accept(P, "else")) {
         s->has_else = true;
         if (arrows && ptext(P, 0, "do"))
             pfail(P, "a match expression ends with 'else => value'%s", "");
-        match_body(P, &s->other, arrows);
+        match_body(P, &s->other, arrows, true);
     }
     if (s->ncatches == 0 && !s->has_else)
         pfail_at(P, s->line, s->col, "match requires at least one case%s", "");
-    expect(P, "end");
 }
 /* `match subject` ... `end` as an expression: the cases run in a function of no arguments that
  * is called on the spot, so the value of the chosen case is its return value. */
 static Node *match_expression(Parser *P) {
     Token *t = expect(P, "match");
-    if (P->nbody == P->capbody) {
-        P->capbody = GROW_CAP(P->capbody);
-        int *nd = arena_alloc(P->arena, sizeof(int) * (size_t)P->capbody);
-        if (P->nbody)
-            memcpy(nd, P->body_depths, sizeof(int) * (size_t)P->nbody);
-        P->body_depths = nd;
-    }
-    P->body_depths[P->nbody++] = t->depth;
+    push_depth(P, t->depth);
     FuncDecl *f = arena_alloc(P->arena, sizeof(FuncDecl));
     f->line = t->line;
     f->name = "lambda";
     Node *m = tnode(P, S_MATCH, NULL, t);
+    newlines(P);
     m->expr = expression(P, 0);
-    if (peek(P, 0)->kind == T_NL)
-        finish(P); /* the cases may follow on the same line */
+    bool braces = false;
+    if (!at_word(P, "case") && !at_word(P, "else")) /* the cases may follow on the same line */
+        braces = open_body(P);
     bool outer = P->match_arrows;
     match_cases(P, m, true);
+    close_body(P, braces);
     P->match_arrows = outer;
     nl_push(P->arena, &f->body, m);
     P->nbody--;
@@ -2237,13 +2321,13 @@ static Node *match_expression(Parser *P) {
 static bool modifier_ahead(Parser *P) {
     Token *t = peek(P, 0);
     return t->kind == T_ID &&
-           (tis(t, "public") || tis(t, "private") || tis(t, "protected") || tis(t, "static")) &&
+           (soft(P, "public") || soft(P, "private") || soft(P, "protected") || soft(P, "static")) &&
            peek(P, 1)->kind == T_ID && peek(P, 1)->line == t->line;
 }
-/* `struct` is a soft keyword: it starts a declaration only as `struct Name` on its own line. */
+/* `struct` is a soft keyword: it starts a declaration only as `struct Name` before its body. */
 static bool struct_ahead(Parser *P) {
-    return peek(P, 0)->kind == T_ID && ptext(P, 0, "struct") && peek(P, 1)->kind == T_ID &&
-           peek(P, 1)->line == peek(P, 0)->line && peek(P, 2)->kind == T_NL;
+    return soft(P, "struct") && peek(P, 1)->kind == T_ID && peek(P, 1)->line == peek(P, 0)->line &&
+           (peek(P, 2)->kind == T_NL || opens_braces(P, 2));
 }
 /* Decorators before `function name` / `class name` on the same line; the nearest applies
  * first. */
@@ -2309,17 +2393,10 @@ static Node *lambda(Parser *P) {
         r->expr = expression(P, 0);
         nl_push(P->arena, &f->body, r);
     } else {
-        if (P->nbody == P->capbody) {
-            P->capbody = GROW_CAP(P->capbody);
-            int *nd = arena_alloc(P->arena, sizeof(int) * (size_t)P->capbody);
-            if (P->nbody)
-                memcpy(nd, P->body_depths, sizeof(int) * (size_t)P->nbody);
-            P->body_depths = nd;
-        }
-        P->body_depths[P->nbody++] = t->depth;
-        finish(P);
-        block(P, &f->body);
-        expect(P, "end");
+        push_depth(P, t->depth);
+        bool braces = open_body(P);
+        block(P, &f->body, false, false);
+        close_body(P, braces);
         P->nbody--;
     }
     Node *e = tnode(P, N_LAMBDA, "", t);
@@ -2330,7 +2407,7 @@ static Node *lambda(Parser *P) {
 static void parse_params(Parser *P, FuncDecl *f, bool parens) {
     int cap = 0;
     if (parens ? accept(P, ")")
-               : (peek(P, 0)->kind == T_NL || peek(P, 0)->kind == T_EOF || ptext(P, 0, "returns")))
+               : (ends(P, 0) || opens_braces(P, 0) || ptext(P, 0, "returns")))
         return;
     do {
         GROWV(P->arena, f->params, f->nparams, cap, Param);
@@ -2348,7 +2425,7 @@ static void parse_params(Parser *P, FuncDecl *f, bool parens) {
 /* `constructor(int x)`, `constructor int x`, or `constructor`; `destructor` takes nothing.
  * They are the methods init and $destroy. */
 static FuncDecl *parse_special(Parser *P, const char *owner, const char *keyword) {
-    Token *t = expect(P, keyword);
+    Token *t = take(P);
     FuncDecl *f = arena_alloc(P->arena, sizeof(FuncDecl));
     f->line = t->line;
     f->owner = owner;
@@ -2356,14 +2433,14 @@ static FuncDecl *parse_special(Parser *P, const char *owner, const char *keyword
     f->name = ctor ? "init" : "$destroy";
     f->result = "void";
     bool parens = accept(P, "(");
-    if (!ctor && !(parens ? ptext(P, 0, ")") : (peek(P, 0)->kind == T_NL || peek(P, 0)->kind == T_EOF)))
+    if (!ctor && !(parens ? ptext(P, 0, ")") : ends(P, 0) || opens_braces(P, 0)))
         pfail(P, "a destructor takes no parameters%s", "");
     parse_params(P, f, parens);
     if (ptext(P, 0, "returns"))
         pfail(P, "%ss cannot return a value", keyword);
-    finish(P);
-    block(P, &f->body);
-    expect(P, "end");
+    bool braces = open_body(P);
+    block(P, &f->body, false, false);
+    close_body(P, braces);
     finish(P);
     return f;
 }
@@ -2372,7 +2449,7 @@ static FuncDecl *parse_function(Parser *P, const char *owner, bool signature_onl
     FuncDecl *f = arena_alloc(P->arena, sizeof(FuncDecl));
     f->line = t->line;
     f->owner = owner;
-    if (owner && ptext(P, 0, "operator") && peek(P, 1)->kind != T_NL && !ptext(P, 1, "(")) {
+    if (owner && soft(P, "operator") && peek(P, 1)->kind != T_NL && !ptext(P, 1, "(")) {
         take(P);
         Token *op = take(P);
         static const char *overloadable[] = {"+", "-", "*", "/", "//", "%", "==", "<", "<=", ">", ">=", "[",
@@ -2409,13 +2486,14 @@ static FuncDecl *parse_function(Parser *P, const char *owner, bool signature_onl
     }
     if (accept(P, "returns"))
         f->result = parse_type(P);
-    finish(P);
     if (signature_only) {
+        finish(P);
         f->is_abstract = true;
         return f;
     }
-    block(P, &f->body);
-    expect(P, "end");
+    bool braces = open_body(P);
+    block(P, &f->body, false, false);
+    close_body(P, braces);
     finish(P);
     return f;
 }
@@ -2454,7 +2532,9 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
 static bool parse_program_with(Arena *arena, const char *src, size_t len, Program *out, CompileError *err,
                                bool defer_units) {
     VoidComponents saved = lx_set_void_components(lx_scan_void_components(arena, src, len));
+    KeywordNames none = {NULL, 0, 0}, names = lx_set_keyword_names(none);
     bool ok = parse_program_body(arena, src, len, out, err, defer_units);
+    lx_set_keyword_names(names);
     lx_set_void_components(saved);
     return ok;
 }
@@ -2534,7 +2614,8 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
         if (toks.items[i].kind == T_ID && (tis(&toks.items[i], "function") || tis(&toks.items[i], "class")) &&
             toks.items[i + 1].kind == T_ID)
             callables.names[callables.count++] = tstr(&P, &toks.items[i + 1]);
-        else if (i + 2 < toks.count && toks.items[i].kind == T_ID && tis(&toks.items[i], "struct") &&
+        else if (i + 2 < toks.count && toks.items[i].kind == T_ID &&
+                 lx_is_word(toks.items[i].text, (size_t)toks.items[i].len, "struct") &&
                  toks.items[i + 1].kind == T_ID && toks.items[i + 2].kind == T_NL)
             callables.names[callables.count++] = tstr(&P, &toks.items[i + 1]);
     /* The built-in vector and slice types live in a library module (stdlib/fw/_prelude.fw) that a
@@ -2554,9 +2635,10 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
     while (peek(&P, 0)->kind != T_EOF) {
         bool hidden = false, visible = false;
         if (modifier_ahead(&P)) {
-            if (ptext(&P, 0, "protected") || ptext(&P, 0, "static"))
+            if (soft(&P, "protected") || soft(&P, "static"))
                 pfail_at(&P, peek(&P, 0)->line, peek(&P, 0)->col, "'%.*s' applies to class members", peek(&P, 0)->len, peek(&P, 0)->text);
-            hidden = tis(take(&P), "private");
+            hidden = soft(&P, "private");
+            take(&P);
             visible = !hidden;
         }
         int nf = out->nfunctions, nc = out->nclasses, nb = out->body.count, ne = out->nenums,
@@ -2749,14 +2831,14 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
             memset(&en, 0, sizeof en);
             en.line = peek(&P, 0)->line;
             en.name = tstr(&P, identifier(&P));
-            finish(&P);
+            bool braces = open_body(&P);
             int capm = 0;
             Param **payloads = NULL;
             int *npay = NULL;
             int capp = 0;
             bool data = false;
             int *lines = NULL;
-            while (!ptext(&P, 0, "end") && peek(&P, 0)->kind != T_EOF) {
+            while (!body_ends(&P)) {
                 Token *member = identifier(&P);
                 const char *mname = tstr(&P, member);
                 for (int i = 0; i < en.nmembers; i++)
@@ -2809,7 +2891,7 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
             }
             if (en.nmembers == 0)
                 pfail_at(&P, en.line, 1, "enum requires at least one member%s", "");
-            expect(&P, "end");
+            close_body(&P, braces);
             finish(&P);
             if (!data) {
                 GROWV(arena, out->enums, out->nenums, cap_en, EnumDecl);
@@ -2843,8 +2925,8 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
             }
         } else if (accept(&P, "elements")) {
             identifier(&P);
-            finish(&P);
-            while (!ptext(&P, 0, "end") && peek(&P, 0)->kind != T_EOF) {
+            bool braces = open_body(&P);
+            while (!body_ends(&P)) {
                 Token *first = take(&P);
                 if (first->kind != T_ID)
                     pfail_at(&P, first->line, first->col, "expected a tag or attribute name%s", "");
@@ -2859,13 +2941,13 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
                 GROWV(arena, out->families, out->nfamilies, cap_fam, const char *);
                 out->families[out->nfamilies++] = arena_strndup(arena, tag.d, tag.n);
                 free(tag.d);
-                while (peek(&P, 0)->kind != T_NL && peek(&P, 0)->kind != T_EOF)
+                while (!ends(&P, 0))
                     take(&P);
                 finish(&P);
             }
-            expect(&P, "end");
+            close_body(&P, braces);
             finish(&P);
-        } else if (ptext(&P, 0, "unitns") && peek(&P, 0)->kind == T_ID && peek(&P, 1)->kind == T_ID &&
+        } else if (soft(&P, "unitns") && peek(&P, 1)->kind == T_ID &&
                    (peek(&P, 2)->kind == T_NL || peek(&P, 2)->kind == T_EOF || ptext(&P, 2, "for"))) {
             /* unitns time: its units apply to every numeric type */
             take(&P);
@@ -2883,7 +2965,7 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
                     pfail_at(&P, ns.line, ns.col, "duplicate unit namespace '%s'", ns.name);
             GROWV(arena, out->unitns, out->nunitns, out->capunitns, UnitNs);
             out->unitns[out->nunitns++] = ns;
-        } else if (ptext(&P, 0, "unit") && peek(&P, 0)->kind == T_ID && peek(&P, 1)->kind == T_ID &&
+        } else if (soft(&P, "unit") && peek(&P, 1)->kind == T_ID &&
                    ptext(&P, 2, ".") && peek(&P, 3)->kind == T_ID && ptext(&P, 4, "=")) {
             /* unit time.min = 60 */
             take(&P);
@@ -2925,7 +3007,7 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
             ns->factors[ns->nunits] = arena_strndup(arena, factor.d, factor.n);
             ns->unit_lines[ns->nunits++] = ut->line;
             free(factor.d);
-        } else if (ptext(&P, 0, "unitconv") && peek(&P, 0)->kind == T_ID &&
+        } else if (soft(&P, "unitconv") &&
                    (peek(&P, 1)->kind == T_INT || peek(&P, 1)->kind == T_REAL)) {
             /* unitconv 1metric_length.m / 1time.s = 1metric_speed.mps */
             UnitConv c;
@@ -2975,7 +3057,7 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
             finish(&P);
             GROWV(arena, out->unitconvs, out->nunitconvs, out->capunitconvs, UnitConv);
             out->unitconvs[out->nunitconvs++] = c;
-        } else if (ptext(&P, 0, "error") && peek(&P, 0)->kind == T_ID && peek(&P, 1)->kind == T_ID &&
+        } else if (soft(&P, "error") && peek(&P, 1)->kind == T_ID &&
                    (peek(&P, 2)->kind == T_NL || peek(&P, 2)->kind == T_EOF || ptext(&P, 2, "("))) {
             /* error Name / error Name(int status): a class with readonly fields and a trailing
              * `string message = ""`, which `throw Name with "message"` sets. */
@@ -3021,7 +3103,7 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
         } else if (ptext(&P, 0, "class") || ptext(&P, 0, "interface") || struct_ahead(&P)) {
             ClassDecl c;
             memset(&c, 0, sizeof c);
-            c.is_struct = ptext(&P, 0, "struct");
+            c.is_struct = soft(&P, "struct");
             c.is_interface = tis(take(&P), "interface");
             c.line = peek(&P, 0)->line;
             c.name = tstr(&P, identifier(&P));
@@ -3038,10 +3120,10 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
                     GROWV(arena, c.interfaces, c.ninterfaces, capi, const char *);
                     c.interfaces[c.ninterfaces++] = parse_type(&P);
                 } while (accept(&P, ","));
-            finish(&P);
+            bool braces = open_body(&P);
             int capf = 0, capm = 0, capsm = 0, capsf = 0;
             NodeList inits = {0}; /* static field initializers, run where the class is declared */
-            while (!ptext(&P, 0, "end") && peek(&P, 0)->kind != T_EOF) {
+            while (!body_ends(&P)) {
                 Token *mod = peek(&P, 0);
                 /* public / private / protected, static, readonly, constructor, and destructor
                  * are soft keywords */
@@ -3049,17 +3131,21 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
                 bool is_static = false, readonly = false;
                 for (;;) {
                     if (modifier_ahead(&P)) {
+                        const char *word = soft(&P, "static")    ? "static"
+                                           : soft(&P, "private")   ? "private"
+                                           : soft(&P, "protected") ? "protected"
+                                                                   : "public";
                         Token *m = take(&P);
-                        if (tis(m, "static")) {
+                        if (!strcmp(word, "static")) {
                             if (is_static)
                                 pfail_at(&P, m->line, m->col, "duplicate 'static'%s", "");
                             is_static = true;
                         } else {
                             if (access)
                                 pfail_at(&P, m->line, m->col, "a member has one access modifier%s", "");
-                            access = tstr(&P, m);
+                            access = word;
                         }
-                    } else if (ptext(&P, 0, "readonly") && peek(&P, 1)->kind == T_ID &&
+                    } else if (soft(&P, "readonly") && peek(&P, 1)->kind == T_ID &&
                                peek(&P, 1)->line == peek(&P, 0)->line) {
                         take(&P);
                         readonly = true;
@@ -3071,8 +3157,8 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
                 if ((access || readonly || is_static) && c.is_interface)
                     pfail_at(&P, mod->line, mod->col, "interface members cannot have modifiers%s", "");
                 Token *k = peek(&P, 0);
-                bool special = k->kind == T_ID && (tis(k, "constructor") || tis(k, "destructor")) &&
-                               (peek(&P, 1)->kind == T_NL || peek(&P, 1)->kind == T_EOF || ptext(&P, 1, "(") ||
+                bool special = (soft(&P, "constructor") || soft(&P, "destructor")) &&
+                               (ends(&P, 1) || opens_braces(&P, 1) || ptext(&P, 1, "(") ||
                                 peek(&P, 1)->kind == T_ID);
                 if (special && c.is_struct)
                     pfail_at(&P, k->line, k->col,
@@ -3083,7 +3169,7 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
                     if (readonly || is_static)
                         pfail_at(&P, mod->line, mod->col, "'%s' does not apply to %.*ss",
                                  readonly ? "readonly" : "static", k->len, k->text);
-                    bool dtor = tis(k, "destructor");
+                    bool dtor = soft(&P, "destructor");
                     if (dtor && access)
                         pfail_at(&P, mod->line, mod->col, "destructors cannot have access modifiers%s", "");
                     FuncDecl *m = parse_special(&P, c.name, dtor ? "destructor" : "constructor");
@@ -3182,7 +3268,7 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
                 push_statement(&P, &out->body, st);
             }
             ndecos = 0;
-            expect(&P, "end");
+            close_body(&P, braces);
             finish(&P);
             GROWV(arena, out->classes, out->nclasses, cap_cls, ClassDecl);
             out->classes[out->nclasses++] = c;

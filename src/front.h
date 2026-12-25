@@ -29,6 +29,17 @@ typedef struct {
 VoidComponents lx_scan_void_components(Arena *arena, const char *src, size_t len);
 /* Sets the void components the lexer and markup parser use; returns the previous set. */
 VoidComponents lx_set_void_components(VoidComponents set);
+/* Keywords are read in any case, but a capitalized spelling that a source uses where only a name
+ * can stand (`class Match`, `const int END = 3`) is a name in that whole source. The lexer finds
+ * those spellings and keeps them; text embedded in the source (interpolations) sees them too. */
+typedef struct {
+    const char **names;
+    int count, cap;
+} KeywordNames;
+/* Sets the spellings that are names; returns the previous set. */
+KeywordNames lx_set_keyword_names(KeywordNames set);
+/* Whether the n bytes at s are `word`, in any case unless the source has a name spelled so. */
+bool lx_is_word(const char *s, size_t n, const char *word);
 long lx_comment_end(const char *s, size_t n, size_t p);
 
 typedef struct Node Node;
@@ -243,6 +254,7 @@ typedef struct {
     int which_depth; /* inside a `which` condition: `.name` and a leading operator use the item */
     NodeList pending;
     bool no_ternary; /* case patterns: `if` starts the guard */
+    bool else_open, catch_open; /* the enclosing `do` block can still take an `else` / a `catch` */
     bool match_arrows; /* the cases being parsed are a match expression's: `case p => value` */
     /* Map literal keys and subscript slice parts end at ':' instead of reading `a:b`. */
     bool colon_stop;

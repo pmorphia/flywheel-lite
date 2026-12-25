@@ -30,8 +30,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define LITE_VERSION "2.20 (beta-20)"
-#define LITE_LANGUAGE "2.35"
+#define LITE_VERSION "2.21 (beta-21)"
+#define LITE_LANGUAGE "2.40"
 
 #if defined(__GNUC__) || defined(__clang__)
 #define TB_NORETURN __attribute__((noreturn))
