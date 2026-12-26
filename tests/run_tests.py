@@ -122,6 +122,10 @@ def main():
             if r is None:
                 check(name, False, "timed out")
                 continue
+            if "Dynamic loading not supported" in r.stderr:  # ffi in the static musl build
+                skipped += 1
+                skips["ffi"] = skips.get("ffi", 0) + 1
+                continue
             ok = r.returncode == 0 and r.stdout == expected
             check(name, ok, f"exit {r.returncode}\n--- expected\n{expected}--- got\n{r.stdout}--- stderr\n{r.stderr}")
         traps = getattr(suite, "TRAPS", {})
