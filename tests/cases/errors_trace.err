@@ -8,4 +8,4 @@ Flywheel runtime error: NumericError: integer division by zero
   at errors_trace.fw:13:7 in <module>
     13 | print total([1, 2, 0])
        |       ^^^^^^^^^^^^^^^^
-  learn more: https://flywheel.polymorphia.dev/#/errors/division-by-zero
+https://flywheel.polymorphia.dev/#/errors/division-by-zero

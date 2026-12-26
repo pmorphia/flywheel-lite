@@ -8,7 +8,7 @@
  *     at main.fw:13:7 in <module>
  *       13 | print divide(1, 0)
  *          |       ^^^^^^^^^^^^
- *     learn more: https://flywheel.polymorphia.dev/#/errors/division-by-zero
+ *   https://flywheel.polymorphia.dev/#/errors/division-by-zero
  *
  * The output matches the Flywheel compiler's (runtime/diagnostic.inc there) and flywheel.js's. */
 #include "lite.h"
@@ -486,9 +486,6 @@ void diag_print(const DiagReport *r, bool source, const char *main_name, const c
         }
     }
     if (r->docs && *r->docs) {
-        buf_adds(&b, "  ");
-        paint(&b, color, DIM, "learn more:");
-        buf_addc(&b, ' ');
         paint(&b, color, CYAN, r->docs);
         buf_addc(&b, '\n');
     }

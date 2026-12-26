@@ -86,7 +86,7 @@ input. `-O0`..`-O3`, `-g`, and `--hot` are accepted without effect. `--build`, `
 
 Errors use the compiler's formats, with exit status 1: `file:line:col: error: ...` for compile
 errors, and `Flywheel runtime error: Type: message` followed by a traceback for uncaught errors.
-Both end with a `learn more` link to an article about the error, or to the page an error type names
+Both end with a link to an article about the error, or to the page an error type names
 itself (`error OutOfStock docs "https://example.com/out-of-stock"`). The table of articles,
 `src/error_docs.inc`, is generated in the Flywheel repository (`tools/error-docs.py --lite DIR`).
 Each location shows its source line with the failing range marked: `^` under the operator, call,

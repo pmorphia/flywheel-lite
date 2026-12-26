@@ -258,7 +258,7 @@ def main():
                 ok = (none.returncode == 1 and ran.returncode == 1 and last.returncode == 0 and
                       "Flywheel runtime error: NumericError: integer division by zero\n"
                       "  at boom.fw:2:15 in f\n  at boom.fw:4:7 in <module>\n"
-                      "  learn more: https://flywheel.polymorphia.dev/#/errors/division-by-zero\n" in last.stderr and
+                      "https://flywheel.polymorphia.dev/#/errors/division-by-zero\n" in last.stderr and
                       "return" not in last.stderr and "return 10 // n" in ran.stderr)
                 check(name, ok, f"--- before\n{none.stderr}--- run\n{ran.stderr}--- --error\n{last.stderr}")
 
