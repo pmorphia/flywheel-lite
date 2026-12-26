@@ -1,0 +1,5 @@
+Flywheel runtime error: Failed: boom
+  at errors_docs.fw:10:1 in <module>
+    10 | throw Failed(4) with "boom"
+       | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  learn more: https://example.com/failed

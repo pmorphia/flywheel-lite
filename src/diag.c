@@ -8,6 +8,7 @@
  *     at main.fw:13:7 in <module>
  *       13 | print divide(1, 0)
  *          |       ^^^^^^^^^^^^
+ *     learn more: https://flywheel.polymorphia.dev/#/errors/division-by-zero
  *
  * The output matches the Flywheel compiler's (runtime/diagnostic.inc there) and flywheel.js's. */
 #include "lite.h"
@@ -82,11 +83,86 @@ DiagReport *diag_new(void) {
 }
 void diag_reset(DiagReport *r) {
     free(r->message);
+    free(r->docs);
     memset(r, 0, sizeof *r);
 }
 void diag_set_message(DiagReport *r, const char *message) {
     free(r->message);
     r->message = xstrdup(message ? message : "");
+}
+
+/* ---------------------------------------------------------------- articles about errors */
+
+/* Whether the pattern p..pend (`*` stands for any text) fits all of `text`. */
+static bool fits(const char *p, const char *pend, const char *text) {
+    const char *star = NULL, *retry = text;
+    while (*text) {
+        if (p < pend && *p == '*') {
+            star = ++p;
+            retry = text;
+        } else if (p < pend && *p == *text) {
+            p++;
+            text++;
+        } else if (star) {
+            p = star;
+            text = ++retry;
+        } else
+            return false;
+    }
+    while (p < pend && *p == '*')
+        p++;
+    return p == pend;
+}
+#define DOCS_URL "https://flywheel.polymorphia.dev/#/errors/"
+/* As docsFor in the compiler's diagnostic.hpp. Each entry of the table is an article's name, then
+ * the messages it explains. Of the patterns that fit, the one with the most characters besides `*`
+ * wins; the article of the error's type is the fallback, and error types of the program itself get
+ * the page on uncaught errors. */
+void diag_set_docs(DiagReport *r, const char *own) {
+    static const char *const table[] = {
+#include "error_docs.inc"
+    };
+    free(r->docs);
+    if (own && *own) {
+        r->docs = xstrdup(own);
+        return;
+    }
+    const char *type = r->compile ? "compile" : r->type, *message = r->message ? r->message : "";
+    bool known = r->compile || !strcmp(type, "usage") || !strcmp(type, "usage_error") || !strcmp(type, "MatchError");
+    const char *best = NULL, *fallback = NULL, *other = NULL;
+    int score = -1;
+    for (size_t i = 0; i < sizeof table / sizeof *table; i++) {
+        const char *line = strchr(table[i], '\n');
+        while (line) {
+            const char *start = line + 1;
+            line = strchr(start, '\n');
+            const char *end = line ? line : start + strlen(start);
+            if (!strncmp(start, "type:", 5)) {
+                size_t n = (size_t)(end - start) - 5;
+                if (strlen(type) == n && !strncmp(start + 5, type, n)) {
+                    fallback = table[i];
+                    known = true;
+                } else if (n == 5 && !strncmp(start + 5, "other", 5))
+                    other = table[i];
+                continue;
+            }
+            int letters = 0;
+            for (const char *c = start; c < end; c++)
+                letters += *c != '*';
+            if (letters > score && fits(start, end, message)) {
+                score = letters;
+                best = table[i];
+            }
+        }
+    }
+    const char *entry = !known ? other : best ? best : fallback ? fallback : other;
+    Buf b;
+    buf_init(&b);
+    buf_adds(&b, DOCS_URL);
+    if (entry)
+        buf_add(&b, entry, strcspn(entry, "\n"));
+    r->docs = xstrdup(b.data);
+    buf_free(&b);
 }
 
 /* ---------------------------------------------------------------- paths */
@@ -409,6 +485,13 @@ void diag_print(const DiagReport *r, bool source, const char *main_name, const c
             i += repeats;
         }
     }
+    if (r->docs && *r->docs) {
+        buf_adds(&b, "  ");
+        paint(&b, color, DIM, "learn more:");
+        buf_addc(&b, ' ');
+        paint(&b, color, CYAN, r->docs);
+        buf_addc(&b, '\n');
+    }
     fflush(stdout);
     fwrite(b.data ? b.data : "", 1, b.len, stderr);
     fflush(stderr);
@@ -420,6 +503,7 @@ void diag_compile_error(DiagReport *r, const char *path, int line, int col, cons
     diag_reset(r);
     r->compile = true;
     diag_set_message(r, message);
+    diag_set_docs(r, NULL);
     snprintf(r->frames[0].file, sizeof r->frames[0].file, "%s", path);
     r->frames[0].at = (SrcSpan){line, col ? col : 1, 0, 0, 0, 0};
     r->nframes = 1;
@@ -511,6 +595,8 @@ void diag_record(const char *source_path, const DiagReport *r) {
     fprintf(f, "kind %s\n", r->compile ? "compile" : r->bare ? "bare" : "runtime");
     put_field(f, "type", r->type);
     put_field(f, "message", r->message ? r->message : "");
+    if (r->docs)
+        put_field(f, "docs", r->docs);
     if (r->omitted)
         fprintf(f, "omitted %d %d\n", r->omitted_at, r->omitted);
     for (int i = 0; i < r->nframes; i++) {
@@ -560,6 +646,9 @@ int diag_show_last(const char *source_path) {
         } else if (!strncmp(line, "message ", 8)) {
             unescape(value);
             diag_set_message(r, value);
+        } else if (!strncmp(line, "docs ", 5)) {
+            unescape(value);
+            diag_set_docs(r, value);
         } else if (!strncmp(line, "omitted ", 8))
             sscanf(value, "%d %d", &r->omitted_at, &r->omitted);
         else if (!strncmp(line, "frame ", 6) && r->nframes < DIAG_FRAMES) {

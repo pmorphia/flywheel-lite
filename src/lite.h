@@ -30,8 +30,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define LITE_VERSION "2.21 (beta-21)"
-#define LITE_LANGUAGE "2.40"
+#define LITE_VERSION "2.22 (beta-22)"
+#define LITE_LANGUAGE "2.41"
 
 #if defined(__GNUC__) || defined(__clang__)
 #define TB_NORETURN __attribute__((noreturn))
@@ -712,6 +712,7 @@ typedef struct DiagReport {
     bool bare;    /* runtime: `throw BadInput` without a message prints only the type */
     char type[128];
     char *message; /* malloc'd */
+    char *docs;    /* malloc'd: where to read about the error, or NULL */
     DiagFrame frames[DIAG_FRAMES]; /* innermost first */
     int nframes;
     int omitted, omitted_at; /* frames left out before frames[omitted_at] (deep recursion) */
@@ -723,6 +724,9 @@ bool lite_os_args(VM *vm, int argc, Value *args, Value *out);
 DiagReport *diag_new(void);
 void diag_reset(DiagReport *r);
 void diag_set_message(DiagReport *r, const char *message);
+/* Sets the link of the report: `own` (an error type's `docs`) if given, else Flywheel's article
+ * about the report's type and message. */
+void diag_set_docs(DiagReport *r, const char *own);
 bool diag_color(void);
 /* Prints the report to stderr; `source` adds the source excerpt under each location. Sources are
  * read from disk, except `main_name` (<source>, <stdin>), whose text is main_src. */

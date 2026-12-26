@@ -123,7 +123,16 @@ void vm_report_error(VM *vm, Value err) {
     /* `throw BadInput` without a message prints only the type */
     r->bare = !m->len && IS_OBJT(err, OBJ_INSTANCE) && table_get(&AS_INSTANCE(err)->klass->field_index, vm->s_message, &idx);
     snprintf(r->type, sizeof r->type, "%s", t->chars);
-    diag_set_message(r, m->len ? m->chars : "exception");
+    /* `error Name docs "link"`, or a thrown class with such a field */
+    const char *docs = NULL;
+    ObjString *key = str_intern_c(vm, "docs");
+    if (IS_OBJT(err, OBJ_INSTANCE) && table_get(&AS_INSTANCE(err)->klass->field_index, key, &idx) &&
+        IS_STRING(AS_INSTANCE(err)->fields[idx.as.i]))
+        docs = AS_STRING(AS_INSTANCE(err)->fields[idx.as.i])->chars;
+    diag_set_message(r, m->chars);
+    diag_set_docs(r, docs);
+    if (!m->len)
+        diag_set_message(r, "exception");
     pop_root(vm, 1);
     diag_print(r, true, vm->main_path, vm->main_source, vm->main_source_len);
 }

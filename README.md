@@ -5,8 +5,8 @@ not a new language: it reads the same source as the Flywheel compiler and aims t
 output. Where the compiler builds a native executable through LLVM, Flywheel Lite compiles a file to
 bytecode in memory and runs it straight away.
 
-Flywheel Lite is currently in its **beta** phase: version **2.21 (beta-21)**, following Flywheel
-2.40 (`flywheel-lite --version`).
+Flywheel Lite is currently in its **beta** phase: version **2.22 (beta-22)**, following Flywheel
+2.41 (`flywheel-lite --version`).
 
 Why it exists:
 
@@ -86,6 +86,9 @@ input. `-O0`..`-O3`, `-g`, and `--hot` are accepted without effect. `--build`, `
 
 Errors use the compiler's formats, with exit status 1: `file:line:col: error: ...` for compile
 errors, and `Flywheel runtime error: Type: message` followed by a traceback for uncaught errors.
+Both end with a `learn more` link to an article about the error, or to the page an error type names
+itself (`error OutOfStock docs "https://example.com/out-of-stock"`). The table of articles,
+`src/error_docs.inc`, is generated in the Flywheel repository (`tools/error-docs.py --lite DIR`).
 Each location shows its source line with the failing range marked: `^` under the operator, call,
 or member that failed and `~` under the rest of its expression. Recursion is folded ("the same
 call 197 more times"). Output is colored when standard error is a terminal; `NO_COLOR=1` turns

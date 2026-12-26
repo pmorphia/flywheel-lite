@@ -179,6 +179,11 @@ static bool opens_braces(Parser *P, int n) {
 static bool at_word(Parser *P, const char *word) {
     return peek(P, 0)->kind == T_ID && tis(peek(P, 0), word);
 }
+/* The word before the link of an error type: `error Name docs "link"`. */
+static bool docs_at(Parser *P, int n) {
+    Token *t = peek(P, n);
+    return t->kind == T_ID && lx_is_word(t->text, (size_t)t->len, "docs");
+}
 static bool soft(Parser *P, const char *word) {
     Token *t = peek(P, 0);
     return t->kind == T_ID && lx_is_word(t->text, (size_t)t->len, word);
@@ -3058,9 +3063,10 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
             GROWV(arena, out->unitconvs, out->nunitconvs, out->capunitconvs, UnitConv);
             out->unitconvs[out->nunitconvs++] = c;
         } else if (soft(&P, "error") && peek(&P, 1)->kind == T_ID &&
-                   (peek(&P, 2)->kind == T_NL || peek(&P, 2)->kind == T_EOF || ptext(&P, 2, "("))) {
+                   (peek(&P, 2)->kind == T_NL || peek(&P, 2)->kind == T_EOF || ptext(&P, 2, "(") || docs_at(&P, 2))) {
             /* error Name / error Name(int status): a class with readonly fields and a trailing
-             * `string message = ""`, which `throw Name with "message"` sets. */
+             * `string message = ""`, which `throw Name with "message"` sets. `docs "link"` adds
+             * `string docs = "link"`, which the report of an uncaught error shows. */
             take(&P);
             ClassDecl c;
             memset(&c, 0, sizeof c);
@@ -3095,6 +3101,28 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
             mp->type = "string";
             mp->name = "message";
             mp->value = node(&P, N_STRING, "", c.line, 1);
+            if (docs_at(&P, 0)) {
+                Token *word = take(&P);
+                for (int i = 0; i < c.nfields; i++)
+                    if (!strcmp(c.fields[i].name, "docs"))
+                        pfail_at(&P, word->line, word->col, "an error type with docs already has a docs field%s", "");
+                Token *link = peek(&P, 0);
+                bool plain = link->kind == T_STRING && link->len;
+                for (int i = 0; plain && i < link->len; i++)
+                    plain = !strchr("{}\\\"", link->text[i]);
+                if (!plain)
+                    pfail_at(&P, link->line, link->col, "docs expects a link in quotes, such as docs %s",
+                             "\"https://example.com/errors/bad-input\"");
+                take(&P);
+                GROWV(arena, c.fields, c.nfields, capf, Param);
+                Param *dp = &c.fields[c.nfields++];
+                memset(dp, 0, sizeof *dp);
+                dp->line = word->line;
+                dp->readonly = true;
+                dp->type = "string";
+                dp->name = "docs";
+                dp->value = node(&P, N_STRING, tstr(&P, link), link->line, link->col);
+            }
             finish(&P);
             GROWV(arena, out->classes, out->nclasses, cap_cls, ClassDecl);
             out->classes[out->nclasses++] = c;

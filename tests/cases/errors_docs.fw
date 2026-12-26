@@ -1,0 +1,10 @@
+# An error type with its own page: the report of an uncaught error links to it.
+error Failed(int code) docs "https://example.com/failed"
+error Plain
+string docs = "still a name"
+try
+    throw Failed(3)
+catch Failed e
+    print e.code, e.docs, docs
+end
+throw Failed(4) with "boom"

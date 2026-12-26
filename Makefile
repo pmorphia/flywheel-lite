@@ -18,7 +18,7 @@ LDLIBS  ?= $(if $(filter Linux,$(shell uname -s)),-ldl)
 
 WARN    := -Wall -Wextra -Wno-unused-parameter
 SOURCES := $(wildcard src/*.c)
-HEADERS := $(wildcard src/*.h)
+HEADERS := $(wildcard src/*.h src/*.inc)
 LIBMODS := csv url log args bigint decimal random metric imperial vecmath _time cogwheel _prelude cli ansi bench xml markdown
 LIBSRC  := $(foreach m,$(LIBMODS),$(STDLIB)/$(m).fw)
 
