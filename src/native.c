@@ -4,7 +4,7 @@
  * shared library (cached by content), and the VM calls the shims. No foreign-function library is
  * needed. `// flywheel:` comments in the source name the libraries and flags it needs.
  *
- * Structs by value, function pointers, Rust, and Zig need the Flywheel compiler. */
+ * Structs by value, function pointers, and other languages need the Flywheel compiler. */
 #include "lite.h"
 #include <ctype.h>
 #include <errno.h>

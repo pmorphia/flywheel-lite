@@ -182,7 +182,7 @@ typedef struct {
 typedef struct {
     const char *name;
     const char *alias;
-    const char *kind; /* native language import: c, cxx, rust, zig */
+    const char *kind; /* native language import: c, cxx, or one only the compiler has (rust, go, ...) */
     bool wildcard, path;
     bool reexport; /* `public import name.*` */
     int line;

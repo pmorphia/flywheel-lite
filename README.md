@@ -5,8 +5,8 @@ not a new language: it reads the same source as the Flywheel compiler and aims t
 output. Where the compiler builds a native executable through LLVM, Flywheel Lite compiles a file to
 bytecode in memory and runs it straight away.
 
-Flywheel Lite is currently in its **beta** phase: version **2.22 (beta-22)**, following Flywheel
-2.41 (`flywheel-lite --version`).
+Flywheel Lite is currently in its **beta** phase: version **2.23 (beta-23)**, following Flywheel
+2.42 (`flywheel-lite --version`).
 
 Why it exists:
 
@@ -155,7 +155,7 @@ is Flywheel Lite's own version, and `__flywheel__` the Flywheel version it follo
 
 Not available in Flywheel Lite (importing one reports it clearly; use the Flywheel compiler for these):
 `web`, `net`, `thread`, `sqlite`, `regex`, `desktop`, `crypto`, `compress`, `yaml`,
-`flywheel`, `websocket` (it needs `net` and `thread`), native `import rust/zig`, and URL imports. On Windows, `os.run`/`os.process`
+`flywheel`, `websocket` (it needs `net` and `thread`), native imports other than C and C++ (`import rust`, `zig`, `objc`, `swift`, `fortran`, `go`, `js`), and URL imports. On Windows, `os.run`/`os.process`
 capture standard output only and ignore timeouts, and `os.start` and native imports are unavailable.
 
 ## Native C and C++ imports

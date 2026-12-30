@@ -130,6 +130,15 @@ static bool accept(Parser *P, const char *s) {
     }
     return false;
 }
+/* A word after `import` that names the language of a native source, as in the compiler. Lite builds
+ * C and C++ and says of the others that they need the compiler (lib_foreign_module). */
+static bool native_language(Parser *P) {
+    static const char *words[] = {"c", "cxx", "objc", "rust", "zig", "swift", "fortran", "go", "js", NULL};
+    for (int i = 0; words[i]; i++)
+        if (ptext(P, 0, words[i]))
+            return true;
+    return false;
+}
 static char *tstr(Parser *P, const Token *t) { return arena_strndup(P->arena, t->text, (size_t)t->len); }
 TB_NORETURN static void pfail(Parser *P, const char *fmt, const char *arg) {
     Token *t = peek(P, 0);
@@ -2695,8 +2704,7 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
                 take(&P);
                 take(&P);
                 im.kind = "cxx";
-            } else if ((ptext(&P, 0, "c") || ptext(&P, 0, "cxx") || ptext(&P, 0, "rust") || ptext(&P, 0, "zig")) &&
-                       peek(&P, 0)->kind == T_ID &&
+            } else if (peek(&P, 0)->kind == T_ID && native_language(&P) &&
                        (peek(&P, 1)->kind == T_ID || peek(&P, 1)->kind == T_STRING) && !ptext(&P, 1, "as")) {
                 im.kind = tstr(&P, take(&P));
             }

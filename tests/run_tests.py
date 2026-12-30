@@ -44,7 +44,7 @@ def load_suite():
 
 
 def unsupported(source):
-    if re.search(r"^\s*import\s+(c|cxx|rust|zig)\s+\w", source, re.M) or "import++" in source:
+    if re.search(r"^\s*import\s+(c|cxx|objc|rust|zig|swift|fortran|go|js)\s+\w", source, re.M) or "import++" in source:
         return "native import"
     for m in re.finditer(r"^\s*import\s+\"?([\w.]+)", source, re.M):
         name = m.group(1).split(".")[0]
