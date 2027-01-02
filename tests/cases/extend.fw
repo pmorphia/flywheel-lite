@@ -1,0 +1,5 @@
+extend extend_entity.Entity
+print living
+print isLiving()
+living = false
+print isLiving()

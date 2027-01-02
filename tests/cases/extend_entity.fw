@@ -1,0 +1,6 @@
+class Entity
+    var living = true
+    function isLiving returns bool
+        return self.living
+    end
+end

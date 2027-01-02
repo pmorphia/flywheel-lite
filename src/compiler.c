@@ -67,6 +67,9 @@ typedef struct {
     const char *alias;
     ObjModule *module;
 } Alias;
+typedef struct {
+    const char *name, *holder;
+} Extended;
 
 typedef struct {
     VM *vm;
@@ -81,6 +84,8 @@ typedef struct {
     int naliases;
     Wild *wilds;
     int nwilds;
+    Extended *extended;
+    int nextended;
     Value *global_types; /* per module slot */
     int nglobal_types;
     bool *global_const;
@@ -215,6 +220,117 @@ static bool json_alias(Compiler *C, const char *n, size_t len) {
     free(h);
     return m && m->native && !strcmp(m->name->chars, "json");
 }
+static void add_wild(Compiler *C, Wild w);
+static const char *strip_type_args(Compiler *C, const char *name);
+static ExtendClass *find_extend_class(ObjModule *m, const char *name) {
+    for (int i = 0; m && i < m->nclasses; i++)
+        if (!strcmp(m->classes[i].name, name))
+            return &m->classes[i];
+    return NULL;
+}
+static void add_extend_member(ExtendClass *c, const char *name, ObjModule *owner, int slot) {
+    for (int i = 0; i < c->nmembers; i++)
+        if (!strcmp(c->members[i].name, name))
+            return; /* overridden in a subclass */
+    c->members = xrealloc(c->members, sizeof(ExtendMember) * (size_t)(c->nmembers + 1));
+    ExtendMember *member = &c->members[c->nmembers++];
+    member->name = xmalloc(strlen(name) + 1);
+    strcpy(member->name, name);
+    member->owner = owner;
+    member->slot = slot;
+}
+/* Records what `extend` takes from each class of this module, inherited members included. Bases
+ * are classes of this module or of imported ones, which were compiled before. */
+static void record_class(Compiler *C, ClassDecl *d, int depth) {
+    if (d->is_interface || d->is_struct || find_extend_class(C->module, d->name) || depth > 64)
+        return;
+    ExtendClass found = {0};
+    int slot = module_find(C->module, str_intern_c(C->vm, d->name));
+    for (int i = 0; i < d->nfields; i++)
+        if (!d->fields[i].is_private && !d->fields[i].is_protected)
+            add_extend_member(&found, d->fields[i].name, NULL, 0);
+    for (int i = 0; i < d->nmethods; i++) {
+        FuncDecl *f = &d->methods[i];
+        if (!f->is_private && !f->is_protected && strcmp(f->name, "init") && f->name[0] != '$' &&
+            strncmp(f->name, "operator", 8))
+            add_extend_member(&found, f->name, NULL, 0);
+    }
+    for (int i = 0; i < d->nstatic_methods; i++)
+        if (!d->static_methods[i].is_private && !d->static_methods[i].is_protected)
+            add_extend_member(&found, d->static_methods[i].name, C->module, slot);
+    for (int i = 0; i < d->nstatic_fields; i++)
+        if (!d->static_fields[i].is_private && !d->static_fields[i].is_protected)
+            add_extend_member(&found, d->static_fields[i].name, C->module, slot);
+    for (int i = 0; i < d->nbases; i++) {
+        const char *base = strip_type_args(C, d->bases[i]);
+        const char *dot = strrchr(base, '.');
+        ExtendClass *parent = NULL;
+        if (dot) {
+            const char *head = arena_strndup(C->arena, base, (size_t)(dot - base));
+            parent = find_extend_class(find_alias(C, head), dot + 1);
+        } else {
+            for (int k = 0; k < C->prog->nclasses; k++)
+                if (!strcmp(C->prog->classes[k].name, base))
+                    record_class(C, &C->prog->classes[k], depth + 1);
+            parent = find_extend_class(C->module, base);
+            for (int k = C->nwilds - 1; !parent && k >= 0; k--)
+                if (!strcmp(C->wilds[k].name, base))
+                    parent = find_extend_class(C->wilds[k].module, base);
+        }
+        for (int k = 0; parent && k < parent->nmembers; k++)
+            add_extend_member(&found, parent->members[k].name, parent->members[k].owner,
+                              parent->members[k].slot);
+    }
+    found.name = xmalloc(strlen(d->name) + 1);
+    strcpy(found.name, d->name);
+    ObjModule *m = C->module;
+    m->classes = xrealloc(m->classes, sizeof(ExtendClass) * (size_t)(m->nclasses + 1));
+    m->classes[m->nclasses++] = found;
+}
+static void process_extends(Compiler *C) {
+    for (int i = 0; i < C->prog->nextends; i++) {
+        ExtendDecl *e = &C->prog->extends[i];
+        C->line = e->line;
+        ObjModule *m = find_alias(C, e->alias);
+        ExtendClass *target = find_extend_class(m, e->class_name);
+        int klass = m ? module_find(m, str_intern_c(C->vm, e->class_name)) : -1;
+        if (klass < 0)
+            cfail(C, e->line, "module '%s' has no exported name '%s'", m->name->chars, e->class_name);
+        if (m->is_private && m->is_private[klass])
+            cfail(C, e->line, "'%s' is private to module '%s'", e->class_name, m->name->chars);
+        if (!target)
+            cfail(C, e->line, "extend needs a class, and '%s' is not one", e->class_name);
+        for (int k = 0; k < target->nmembers; k++) {
+            ExtendMember *member = &target->members[k];
+            bool taken = module_find(C->module, str_intern_c(C->vm, member->name)) >= 0 ||
+                         find_alias(C, member->name) != NULL;
+            for (int w = 0; w < C->nwilds && !taken; w++)
+                taken = !strcmp(C->wilds[w].name, member->name) && C->wilds[w].from != C->vm->prelude;
+            for (int x = 0; x < C->nextended && !taken; x++)
+                taken = !strcmp(C->extended[x].name, member->name);
+            if (taken)
+                cfail(C, e->line, "extend %s collides with '%s', which this file already has", e->class_name,
+                      member->name);
+            C->extended = xrealloc(C->extended, sizeof *C->extended * (size_t)(C->nextended + 1));
+            C->extended[C->nextended].name = arena_strndup(C->arena, member->name, strlen(member->name));
+            const char *holder = e->object;
+            if (member->owner) {
+                /* a static member: a hidden name for the class that declares it */
+                char buffer[32];
+                snprintf(buffer, sizeof buffer, "static$%d", C->nextended);
+                Wild w;
+                memset(&w, 0, sizeof w);
+                w.name = arena_strndup(C->arena, buffer, strlen(buffer));
+                w.from = w.module = member->owner;
+                w.slot = member->slot;
+                add_wild(C, w);
+                holder = w.name;
+            }
+            C->extended[C->nextended++].holder = holder;
+        }
+    }
+}
+
 static int find_wild_slot(Compiler *C, const char *name, ObjModule **m);
 /* Named types resolve at compile time to a module global (and optional static member). */
 static void resolve_named_type(Compiler *C, ObjTypeDesc *t, const char *n, size_t len) {
@@ -502,13 +618,15 @@ static int resolve_upval(Compiler *C, FuncState *fs, const char *name, Local **i
 
 /* ---------------------------------------------------------------- name resolution */
 
-typedef enum { R_NONE, R_LOCAL, R_UPVAL, R_GLOBAL, R_MGLOBAL, R_CONST } RKind;
+/* R_EXT: a name `extend` brought in, read as a member of the global at module/index. */
+typedef enum { R_NONE, R_LOCAL, R_UPVAL, R_GLOBAL, R_MGLOBAL, R_CONST, R_EXT } RKind;
 typedef struct {
     RKind kind;
     int index;
     ObjModule *module;
     Value value;
     Local *local;
+    const char *holder, *member; /* R_EXT: the global holding the member, and its name */
 } Resolved;
 
 static const char *strip_type_args(Compiler *C, const char *name) {
@@ -559,6 +677,13 @@ static Resolved resolve(Compiler *C, const char *name) {
         r.index = g;
         return r;
     }
+    for (int i = 0; i < C->nextended; i++)
+        if (!strcmp(C->extended[i].name, name)) {
+            r.kind = R_EXT;
+            r.holder = C->extended[i].holder;
+            r.member = C->extended[i].name;
+            return r;
+        }
     ObjModule *m = find_alias(C, name);
     if (m) {
         r.kind = R_CONST;
@@ -596,6 +721,14 @@ static int find_wild_slot(Compiler *C, const char *name, ObjModule **m) {
 }
 static void emit_get_resolved(Compiler *C, Resolved *r) {
     switch (r->kind) {
+    case R_EXT: {
+        Resolved holder = resolve(C, r->holder);
+        emit_get_resolved(C, &holder);
+        emit(C, OP_GET_MEMBER);
+        emit16(C, name_const(C, r->member));
+        emit16(C, new_cache(C));
+        break;
+    }
     case R_LOCAL:
         emit2(C, OP_GET_LOCAL, (uint8_t)r->index);
         break;
@@ -696,11 +829,17 @@ static bool compile_builtin_name(Compiler *C, const char *name, int line) {
     emit_const(C, val_obj(str_intern_c(C->vm, text)));
     return true;
 }
+static void emit_receiver(Compiler *C, int line);
 static void compile_name(Compiler *C, const char *raw, int line) {
     const char *name = strip_type_args(C, raw);
     if (!strcmp(name, "$this"))
         cfail(C, line, "'this' is only valid inside methods");
     Resolved r = resolve(C, name);
+    /* `self` is `this`, unless something is named `self` */
+    if (r.kind == R_NONE && !strcmp(name, "self") && resolve(C, "$this").kind != R_NONE) {
+        emit_receiver(C, line);
+        return;
+    }
     if (r.kind == R_NONE && compile_builtin_name(C, name, line))
         return;
     if (r.kind == R_NONE) {
@@ -2024,6 +2163,15 @@ static void compile_assign(Compiler *C, Node *s) {
         memcpy(base, op, bl < 3 ? bl : 3);
         code = binary_op(base);
     }
+    /* assigning an extended name assigns the member it stands for */
+    if (t->kind == N_NAME) {
+        Resolved r = resolve(C, t->text);
+        if (r.kind == R_EXT) {
+            Node *member = synth(C, N_MEMBER, t->text, t);
+            nl_push(C->arena, &member->args, synth(C, N_NAME, r.holder, t));
+            s->target = t = member;
+        }
+    }
     if (t->kind == N_NAME && !t->grouped) {
         const char *name = t->text;
         Resolved r = resolve(C, name);
@@ -3046,6 +3194,9 @@ ObjFunction *compile_module(VM *vm, ObjModule *module, const char *source, size_
                 table_set(vm, &module->names, old_name, val_int(slot));
         }
     }
+    process_extends(C);
+    for (int i = 0; i < prog.nclasses; i++)
+        record_class(C, &prog.classes[i], 0);
     C->nglobal_types = module->values.count;
     C->global_types = xmalloc(sizeof(Value) * (size_t)(C->nglobal_types + 1));
     C->global_const = xmalloc((size_t)C->nglobal_types + 1);
@@ -3185,6 +3336,7 @@ ObjFunction *compile_module(VM *vm, ObjModule *module, const char *source, size_
 done:
     free(fs);
     free(C->wilds);
+    free(C->extended);
     free(C->aliases);
     free(C->unit_modules);
     free(C->unit_module_names);

@@ -30,8 +30,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define LITE_VERSION "2.23 (beta-23)"
-#define LITE_LANGUAGE "2.42"
+#define LITE_VERSION "2.24 (beta-24)"
+#define LITE_LANGUAGE "2.43"
 
 #if defined(__GNUC__) || defined(__clang__)
 #define TB_NORETURN __attribute__((noreturn))
@@ -308,6 +308,18 @@ typedef struct {
     ObjString *name;
 } ObjEnumVal;
 
+/* The public names a class gives `extend`: its fields and methods, and its static members with
+ * the module and slot of the class that declares each. */
+typedef struct {
+    char *name;
+    struct ObjModule *owner; /* NULL: a member of the instance */
+    int slot;
+} ExtendMember;
+typedef struct {
+    char *name;
+    ExtendMember *members;
+    int nmembers;
+} ExtendClass;
 typedef struct ObjModule {
     Obj obj;
     ObjString *name;
@@ -327,6 +339,8 @@ typedef struct ObjModule {
     /* Unit namespaces the module declares (UnitNs *, front.h), for the modules that import it. */
     void *unit_exports;
     int nunit_exports;
+    ExtendClass *classes;
+    int nclasses;
 } ObjModule;
 #define AS_MODULE(v) ((struct ObjModule *)AS_OBJ(v))
 

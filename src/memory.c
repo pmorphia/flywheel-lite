@@ -780,6 +780,13 @@ static void free_obj(VM *vm, Obj *o) {
         free(m->is_component_slot);
         free(m->origin_module);
         free(m->origin_slot);
+        for (int i = 0; i < m->nclasses; i++) {
+            for (int j = 0; j < m->classes[i].nmembers; j++)
+                free(m->classes[i].members[j].name);
+            free(m->classes[i].members);
+            free(m->classes[i].name);
+        }
+        free(m->classes);
         free_unit_exports(m->unit_exports, m->nunit_exports);
         tb_realloc(vm, o, sizeof(ObjModule), 0);
         return;

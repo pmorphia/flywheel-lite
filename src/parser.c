@@ -2526,6 +2526,75 @@ static bool parse_program_with(Arena *arena, const char *src, size_t len, Progra
 bool parse_program(Arena *arena, const char *src, size_t len, Program *out, CompileError *err) {
     return parse_program_with(arena, src, len, out, err, false);
 }
+/* `extend` followed by a dotted path that ends the line. */
+static bool extend_ahead(Parser *P) {
+    if (!soft(P, "extend") || peek(P, 1)->line != peek(P, 0)->line || !peek(P, 1)->spaced)
+        return false;
+    for (int i = 0; i + 1 < P->ntokens; i++)
+        if ((tis(&P->tokens[i], "function") || tis(&P->tokens[i], "var") || tis(&P->tokens[i], "const")) &&
+            tis(&P->tokens[i + 1], "extend"))
+            return false;
+    int n = 1;
+    while (ptext(P, n, ".") || ptext(P, n, "..") || ptext(P, n, "@"))
+        n++;
+    if (peek(P, n)->kind != T_ID)
+        return false;
+    bool dotted = n > 1;
+    for (n++; ptext(P, n, ".") && peek(P, n + 1)->kind == T_ID; n += 2)
+        dotted = true;
+    return dotted && (peek(P, n)->kind == T_NL || peek(P, n)->kind == T_EOF || ptext(P, n, ";"));
+}
+static void parse_extend(Parser *P, Program *out, int *cap_extend, int *cap_imp) {
+    Token *keyword = take(P);
+    int line = keyword->line, col = keyword->col;
+    SBuf path = {0};
+    while (ptext(P, 0, ".") || ptext(P, 0, "..") || ptext(P, 0, "@")) {
+        Token *t = take(P);
+        sb_add(&path, t->text, (size_t)t->len);
+    }
+    const char *last = tstr(P, identifier(P));
+    int parts = 1;
+    while (accept(P, ".")) {
+        if (parts > 1)
+            sb_add(&path, ".", 1);
+        sb_add(&path, last, strlen(last));
+        last = tstr(P, identifier(P));
+        parts++;
+    }
+    if (parts < 2) {
+        free(path.d);
+        pfail_at(P, line, col, "extend needs a module and a class, such as `extend entity.Entity`%s", "");
+    }
+    char buffer[32];
+    ExtendDecl e;
+    e.line = line;
+    e.class_name = last;
+    snprintf(buffer, sizeof buffer, "extend$%d", out->nextends);
+    e.alias = arena_strndup(P->arena, buffer, strlen(buffer));
+    snprintf(buffer, sizeof buffer, "extended$%d", out->nextends);
+    e.object = arena_strndup(P->arena, buffer, strlen(buffer));
+    ImportDecl im;
+    memset(&im, 0, sizeof im);
+    im.name = arena_strndup(P->arena, path.d, path.n);
+    im.alias = e.alias;
+    im.line = line;
+    free(path.d);
+    GROWV(P->arena, out->imports, out->nimports, *cap_imp, ImportDecl);
+    out->imports[out->nimports++] = im;
+    /* const extended$0 = extend$0.Class() */
+    Node *constructor = node(P, N_MEMBER, e.class_name, line, col);
+    nl_push(P->arena, &constructor->args, node(P, N_NAME, e.alias, line, col));
+    Node *call = node(P, N_CALL, "", line, col);
+    nl_push(P->arena, &call->args, constructor);
+    Node *declaration = node(P, S_DECLARE, NULL, line, col);
+    declaration->name = e.object;
+    declaration->op = "const";
+    declaration->expr = call;
+    push_statement(P, &out->body, declaration);
+    GROWV(P->arena, out->extends, out->nextends, *cap_extend, ExtendDecl);
+    out->extends[out->nextends++] = e;
+    finish(P);
+}
 bool parse_program_deferred(Arena *arena, const char *src, size_t len, Program *out, CompileError *err) {
     return parse_program_with(arena, src, len, out, err, true);
 }
@@ -2644,7 +2713,7 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
         callables = saved_callables;
         return false;
     }
-    int cap_imp = 0, cap_fn = 0, cap_cls = 0, cap_en = 0, cap_comp = 0, cap_priv = 0, cap_fam = 0;
+    int cap_imp = 0, cap_fn = 0, cap_cls = 0, cap_en = 0, cap_comp = 0, cap_priv = 0, cap_fam = 0, cap_extend = 0;
     newlines(&P);
     while (peek(&P, 0)->kind != T_EOF) {
         bool hidden = false, visible = false;
@@ -2654,6 +2723,12 @@ static bool parse_program_body(Arena *arena, const char *src, size_t len, Progra
             hidden = soft(&P, "private");
             take(&P);
             visible = !hidden;
+        }
+        /* `extend module.path.Class`, before the file's own declarations and statements */
+        if (!hidden && !visible && !out->nfunctions && !out->nclasses && !out->nenums &&
+            !out->ncomponents && out->body.count == out->nextends && extend_ahead(&P)) {
+            parse_extend(&P, out, &cap_extend, &cap_imp);
+            continue;
         }
         int nf = out->nfunctions, nc = out->nclasses, nb = out->body.count, ne = out->nenums,
             ncomp = out->ncomponents;

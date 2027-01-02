@@ -5,8 +5,8 @@ not a new language: it reads the same source as the Flywheel compiler and aims t
 output. Where the compiler builds a native executable through LLVM, Flywheel Lite compiles a file to
 bytecode in memory and runs it straight away.
 
-Flywheel Lite is currently in its **beta** phase: version **2.23 (beta-23)**, following Flywheel
-2.42 (`flywheel-lite --version`).
+Flywheel Lite is currently in its **beta** phase: version **2.24 (beta-24)**, following Flywheel
+2.43 (`flywheel-lite --version`).
 
 Why it exists:
 

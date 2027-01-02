@@ -188,6 +188,13 @@ typedef struct {
     int line;
 } ImportDecl;
 
+/* `extend module.Class` at the top of a file: the parser imports the module as `alias` and
+ * declares `object`, an instance of the class, whose public members become names of the file. */
+typedef struct {
+    const char *alias, *object, *class_name;
+    int line;
+} ExtendDecl;
+
 typedef struct {
     const char *name;
     Node *markup;
@@ -219,6 +226,8 @@ typedef struct {
 } UnitConv;
 
 typedef struct {
+    ExtendDecl *extends;
+    int nextends;
     ImportDecl *imports;
     int nimports;
     FuncDecl *functions;
